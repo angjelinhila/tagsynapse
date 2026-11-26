@@ -5,7 +5,8 @@ services:
       dockerfile: ../docker/faiss.Dockerfile
     container_name: tagsynapse_faiss
     environment:
-      - TAGSYNAPSE_FAISS_INDEX_PATH=${TAGSYNAPSE_FAISS_INDEX_PATH:-/mnt/faiss_index/artificial_filtered_output_faiss.index}
+      # name=path pairs, first is the default. Only these are loaded.
+      - TAGSYNAPSE_FAISS_INDEXES=${TAGSYNAPSE_FAISS_INDEXES:-default=/mnt/faiss_index/artificial_filtered_output_faiss.index,artificial_threads=/mnt/faiss_index/artificial_threads_faiss.index}
     volumes:
       # Host side follows TAGSYNAPSE_DATA_DIR (default ./faiss); container side is fixed.
       - "${TAGSYNAPSE_DATA_DIR:-./faiss}/index:/mnt/faiss_index:ro"

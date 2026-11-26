@@ -1411,14 +1411,25 @@ def embed_query(model, text: str) -> np.ndarray:
 
 
 def faiss_search(vector: np.ndarray, k: int = 5):
+    """Query the FAISS service for the currently selected corpus.
+
+    The index name comes from SUBREDDIT_CONFIG[<corpus>]["faiss_index"], set
+    by main() into st.session_state; corpora without one use the service's
+    default index (the legacy single-index behaviour). FAISS pads with -1
+    when it has fewer than k results, so those are dropped here.
+    """
     payload = {"vector": vector.tolist(), "k": int(k)}
+    index_name = st.session_state.get("faiss_index_name")
+    if index_name:
+        payload["index"] = index_name
     resp = requests.post(FAISS_API_URL, json=payload, timeout=20)
     resp.raise_for_status()
     data = resp.json()
     indices = data.get("results") or data.get("indices")
     if indices is None:
         raise KeyError(f"FAISS response missing 'indices'/'results' keys: {data.keys()}")
-    return indices[0], data["distances"][0]
+    pairs = [(i, d) for i, d in zip(indices[0], data["distances"][0]) if i is not None and int(i) >= 0]
+    return [i for i, _ in pairs], [d for _, d in pairs]
 
 
 def get_thread_context(df: pd.DataFrame, thread_id, exclude_row_id=None, limit=10):
@@ -2709,6 +2720,8 @@ def main():
         )
 
         cfg = SUBREDDIT_CONFIG[chosen_key]
+        # Index name the FAISS service should search for this corpus; None = service default.
+        st.session_state["faiss_index_name"] = Path(cfg["faiss_index"]).stem.replace("_faiss", "") if cfg.get("faiss_index") else None
 
         try:
             corpus_path = _resolve_corpus_path(cfg["corpus_candidates"])
