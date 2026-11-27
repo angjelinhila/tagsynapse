@@ -120,23 +120,59 @@ def replay_assertions(onto: Ontology, path: Path) -> int:
     return n
 
 
-def resolve(onto: Ontology, label: str) -> str | None:
-    """Node id for a label: exact preferred label, then alternate labels,
-    case-insensitive. Identity lives in the id, so this is the only place a
-    string is turned into a node."""
+_QUAL = re.compile(r"\s*\([^)]*\)\s*$")
+_NONWORD = re.compile(r"[^a-z0-9 ]+")
+
+
+def identity_key(label: str) -> str:
+    """The first identity test (docs/ONTOLOGY.md §7): lowercase, parenthetical
+    qualifier removed, punctuation dropped, trailing plural -s folded, spaces
+    collapsed. 'Neural Networks' and 'Neural networks (Computer science)' share
+    a key; 'ethics' and 'ethic' share a key; 'models' and 'modals' do not."""
+    t = _QUAL.sub("", str(label)).lower()
+    t = _NONWORD.sub(" ", t)
+    toks = [w[:-1] if len(w) > 3 and w.endswith("s") and not w.endswith("ss") else w for w in t.split()]
+    return " ".join(toks)
+
+
+def _build_index(onto: Ontology) -> None:
+    exact: dict[str, str] = {}
+    norm: dict[str, str] = {}
+    for n in onto.nodes.values():
+        exact.setdefault(n.label.strip().lower(), n.id)
+        norm.setdefault(identity_key(n.label), n.id)
+    for n in onto.nodes.values():
+        for a in n.alt_labels:
+            exact.setdefault(a.strip().lower(), n.id)
+            norm.setdefault(identity_key(a), n.id)
+    onto._label_index = exact
+    onto._norm_index = norm
+    onto._label_index_n = dict.fromkeys(onto.nodes)
+
+
+def resolve(onto: Ontology, label: str, *, normalized: bool = True) -> str | None:
+    """Node id for a label: exact preferred/alternate label (case-insensitive),
+    then, if `normalized`, the identity key. Identity lives in the id, so this
+    is the only place a string is turned into a node."""
     key = label.strip().lower()
     if not key:
         return None
     if not hasattr(onto, "_label_index") or len(onto._label_index_n) != len(onto.nodes):
-        idx: dict[str, str] = {}
-        for n in onto.nodes.values():
-            idx.setdefault(n.label.strip().lower(), n.id)
-        for n in onto.nodes.values():
-            for a in n.alt_labels:
-                idx.setdefault(a.strip().lower(), n.id)
-        onto._label_index = idx
-        onto._label_index_n = dict.fromkeys(onto.nodes)
-    return onto._label_index.get(key)
+        _build_index(onto)
+    nid = onto._label_index.get(key)
+    if nid is None and normalized:
+        nid = onto._norm_index.get(identity_key(label))
+    return nid
+
+
+def identity_match(onto: Ontology, label: str) -> tuple[str | None, str]:
+    """(node_id, how) where how is 'exact' | 'normalized' | 'none'. Used by the
+    Guided tab to say 'this already exists as X' before creating anything."""
+    nid = resolve(onto, label, normalized=False)
+    if nid:
+        return nid, "exact"
+    nid = resolve(onto, label, normalized=True)
+    return (nid, "normalized") if nid else (None, "none")
 
 
 def _log_node(onto: Ontology, nid: str, user: str, path: Path | None = None) -> None:
@@ -149,8 +185,8 @@ def _log_node(onto: Ontology, nid: str, user: str, path: Path | None = None) -> 
 
 
 def _ensure_node(onto: Ontology, label: str, node_type: str, user: str, kind: str | None = None,
-                 *, log: bool = True) -> str:
-    nid = resolve(onto, label)
+                 *, log: bool = True, normalized: bool = True) -> str:
+    nid = resolve(onto, label, normalized=normalized)
     if nid:
         if kind and not onto.nodes[nid].kind and nid.startswith("user:"):
             onto.nodes[nid].kind = kind
@@ -160,18 +196,22 @@ def _ensure_node(onto: Ontology, label: str, node_type: str, user: str, kind: st
     nid = slug(label)
     onto.add_node(nid, label.strip(), NodeType(node_type), provenance=f"user:{user}", kind=kind)
     onto._label_index[label.strip().lower()] = nid
+    onto._norm_index.setdefault(identity_key(label), nid)
     onto._label_index_n[nid] = None
     if log:
         _log_node(onto, nid, user)
     return nid
 
 
-def create_tag(onto: Ontology, user: str, label: str, kind: str | None = None) -> tuple[str, bool, list[str]]:
+def create_tag(onto: Ontology, user: str, label: str, kind: str | None = None,
+               *, force_new: bool = False) -> tuple[str, bool, list[str]]:
     """Create (or resolve) a tag node of the given task kind, with the kind's
     automatic structural edge (stance -> is_a Stance, event -> instance_of
-    Event...). Returns (node_id, created, messages)."""
-    existed = resolve(onto, label) is not None
-    nid = _ensure_node(onto, label, T.node_type_for_kind(kind), user, kind)
+    Event...). `force_new` skips normalized identity (the user said this is a
+    different concept despite the matching label); exact matches still resolve.
+    Returns (node_id, created, messages)."""
+    existed = resolve(onto, label, normalized=not force_new) is not None
+    nid = _ensure_node(onto, label, T.node_type_for_kind(kind), user, kind, normalized=not force_new)
     msgs = []
     auto = T.relation_for_kind(kind)
     if auto and not onto.has_edge(nid, auto[0], auto[1]):

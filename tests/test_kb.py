@@ -96,3 +96,17 @@ def test_user_nodes_survive_reload(tmp_path):
     o2 = kb.load_ontology(tmp_path / "n.csv", tmp_path / "e.csv", tmp_path / "a.csv")
     nid = kb.resolve(o2, "hype-critical")
     assert nid and o2.nodes[nid].kind == "stance"
+
+
+def test_identity_key_and_normalized_resolution(tmp_path):
+    o = _onto(tmp_path)
+    o.add_node("f9", "Reinforcement learning (Machine learning)", "class", provenance="fast")
+    assert kb.identity_key("Reinforcement Learning") == kb.identity_key("Reinforcement learning (Machine learning)") == "reinforcement learning"
+    assert kb.identity_key("Neural Networks") == kb.identity_key("Neural networks (Computer science)") == "neural network"
+    assert kb.identity_key("models") != kb.identity_key("modals")
+    assert kb.resolve(o, "Reinforcement Learning") == "f9"
+    assert kb.identity_match(o, "reinforcement learning") == ("f9", "normalized")
+    assert kb.identity_match(o, "AI") == ("f1", "exact")
+    assert kb.identity_match(o, "agentic ai") == (None, "none")
+    nid, created, _ = kb.create_tag(o, "a", "Reinforcement Learning", "topic")
+    assert nid == "f9" and not created

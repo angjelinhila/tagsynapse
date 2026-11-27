@@ -1798,9 +1798,18 @@ def render_tag_entry(df, row, base_key, subreddit_key, corpus_path, model,
             if raw_tag_labels and onto is not None:
                 src_type = kb.T.node_type_for_kind(kind)
                 for raw_lab in raw_tag_labels:
-                    nid = kb.resolve(onto, raw_lab)
+                    nid, how = kb.identity_match(onto, raw_lab)
                     if nid is not None and onto.nodes[nid].label.lower() != raw_lab.lower():
-                        st.info(f"'{raw_lab}' already exists as **{onto.nodes[nid].label}**. It will be attached to that concept.")
+                        same = st.checkbox(
+                            f"'{raw_lab}' matches the existing concept **{onto.nodes[nid].label}**. Use it instead of creating a new tag.",
+                            value=True, key=f"same_{base_key}_{raw_lab}",
+                            help="Unticked: a separate tag is created with this exact label (treat as a different concept).",
+                        )
+                        if not same:
+                            onto_force_new = st.session_state.setdefault("force_new_labels", set())
+                            onto_force_new.add(raw_lab.lower())
+                        else:
+                            st.session_state.setdefault("force_new_labels", set()).discard(raw_lab.lower())
                     bridge = suggest_tags_for_typed_label(raw_lab, model, user_tags_suggest_df, user_tag_labels, user_tag_emb,
                                                           vocab_df, vocab_emb, top_k_user=3, top_k_controlled=4)
                     anchors = [(r["tag_label"], r["score"], "controlled") for r in bridge["controlled"]] + \
@@ -1829,8 +1838,9 @@ def render_tag_entry(df, row, base_key, subreddit_key, corpus_path, model,
                     def _typed_guided():
                         if onto is None:
                             return
+                        forced = st.session_state.get("force_new_labels", set())
                         for raw_lab in raw_tag_labels:
-                            nid, created, kmsgs = kb.create_tag(onto, who, raw_lab, kind)
+                            nid, created, kmsgs = kb.create_tag(onto, who, raw_lab, kind, force_new=raw_lab.lower() in forced)
                             if created:
                                 st.info(f"'{raw_lab}' created as a new {onto.nodes[nid].node_type}" + (f" ({kind})" if kind else "") + ".")
                             for m in kmsgs:
@@ -1886,6 +1896,169 @@ def render_tag_entry(df, row, base_key, subreddit_key, corpus_path, model,
 
                     _finish_tagging(df, row, subreddit_key, corpus_path, model, vocab_df, vocab_emb,
                                     raw_o, legacy_parent, _typed_onto)
+
+
+# ---------------------------------------------------------------------------
+# Ontology tab: the global user tag graph
+# ---------------------------------------------------------------------------
+_KIND_COLOR = {"topic": "#f59e0b", "actor": "#fb7185", "stance": "#34d399", "frame": "#a78bfa",
+               "discursive_role": "#22d3ee", "event": "#facc15", None: "#f59e0b"}
+_FAST_COLOR, _TASK_COLOR = "#38bdf8", "#10b981"
+_REL_STYLE = {"is_a": ("#38bdf8", "solid", 2.0), "instance_of": ("#38bdf8", "solid", 1.5), "part_of": ("#f59e0b", "dash", 2.0),
+              "aspect_of": ("#a78bfa", "solid", 1.5), "member_of": ("#fb7185", "dash", 1.5), "has_version": ("#94a3b8", "dot", 1.0),
+              "equivalent": ("#34d399", "solid", 2.5), "associated": ("#c4b5fd", "dot", 1.0),
+              "broader_unclassified": ("#64748b", "dot", 1.0)}
+
+
+def _living_graph(onto, user: str | None, *, fast_hops: int = 1, max_nodes: int = 400):
+    """Node ids for the living graph: task roots and seeds, every user node, the
+    FAST nodes they connect to, and `fast_hops` of FAST neighbourhood around
+    those (shared layer plus the user's overlay)."""
+    from tagsynapse.ontology import SHARED, overlay
+    layers = (SHARED, overlay(user)) if user else (SHARED,)
+    core = {nid for nid, n in onto.nodes.items() if nid.startswith("user:") or nid.startswith("task:")}
+    frontier = set(core)
+    chosen = set(core)
+    for hop in range(fast_hops + 1):
+        nxt = set()
+        for e in onto.edges.values():
+            if e.layer not in layers or e.rel in ("coUsedWith", "semantic_neighbor"):
+                continue
+            if e.src in frontier and e.dst not in chosen:
+                nxt.add(e.dst)
+            if e.dst in frontier and e.src not in chosen:
+                nxt.add(e.src)
+        if hop == 0:
+            chosen |= nxt           # direct FAST attachments always included
+        else:
+            budget = max_nodes - len(chosen)
+            if budget <= 0:
+                break
+            chosen |= set(sorted(nxt)[:budget])
+        frontier = nxt
+    edges = [e for e in onto.edges.values() if e.layer in layers and e.src in chosen and e.dst in chosen
+             and e.rel not in ("coUsedWith", "semantic_neighbor")]
+    return chosen, edges
+
+
+def tab_ontology(onto, user: str | None):
+    st.subheader("Ontology: the global user tag graph")
+    if onto is None:
+        st.info("The typed ontology has not been built yet (run tagging/import_fast_ontology.py).")
+        return
+
+    # ---------------- structure stats ----------------
+    nodes = onto.nodes
+    n_fast = sum(1 for n in nodes.values() if n.provenance == "fast")
+    n_task = sum(1 for n in nodes.values() if n.provenance == "task")
+    n_user = sum(1 for n in nodes.values() if n.provenance.startswith("user:"))
+    by_kind = Counter(n.kind or "(no kind)" for n in nodes.values() if n.provenance.startswith("user:"))
+    rel_counts = Counter(e.rel for e in onto.edges.values())
+    user_edges = Counter(e.rel for e in onto.edges.values() if e.provenance.startswith("user:"))
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("FAST concepts", f"{n_fast:,}")
+    c2.metric("Task categories", f"{n_task:,}")
+    c3.metric("User tags", f"{n_user:,}")
+    c4.metric("User relations", f"{sum(user_edges.values()):,}")
+    if by_kind:
+        st.caption("User tags by kind: " + ", ".join(f"{k} {v}" for k, v in by_kind.most_common()))
+    st.caption("All typed edges: " + ", ".join(f"{k} {v:,}" for k, v in rel_counts.most_common()))
+
+    try:
+        if config.USER_ASSERTIONS_PATH.exists():
+            log = pd.read_csv(config.USER_ASSERTIONS_PATH)
+            acc = int(log["accepted"].sum()); ref = int((~log["accepted"].astype(bool)).sum())
+            refusals = Counter(v for vs in log.loc[~log["accepted"].astype(bool), "violations"].dropna() for v in str(vs).split("|") if v)
+            st.caption(f"Assertions: {acc} accepted, {ref} refused" + (f" ({', '.join(f'{k} {v}' for k, v in refusals.most_common())})" if refusals else ""))
+    except Exception:
+        pass
+
+    # ---------------- graph ----------------
+    cc1, cc2, cc3 = st.columns([1, 1, 2])
+    fast_hops = cc1.slider("FAST neighbourhood (hops)", 0, 2, 1, key="onto_hops")
+    max_nodes = cc2.slider("Max nodes", 50, 800, 300, step=50, key="onto_max")
+    rels = cc3.multiselect("Relations to draw", list(_REL_STYLE.keys()),
+                           default=[r for r in _REL_STYLE if r != "associated"], key="onto_rels")
+
+    chosen, edges = _living_graph(onto, user, fast_hops=fast_hops, max_nodes=max_nodes)
+    edges = [e for e in edges if e.rel in rels]
+    if len(chosen) <= len([n for n in chosen if n.startswith("task:")]):
+        st.info("No user tags yet. Tag a few units and the graph appears here.")
+        return
+
+    G = nx.Graph()
+    for nid in chosen:
+        G.add_node(nid)
+    for e in edges:
+        G.add_edge(e.src, e.dst)
+    pos = nx.spring_layout(G, seed=7, k=1.2 / max(1, len(G)) ** 0.5)
+
+    fig = go.Figure()
+    for rel, (color, dash, width) in _REL_STYLE.items():
+        xs, ys = [], []
+        for e in edges:
+            if e.rel != rel:
+                continue
+            x0, y0 = pos[e.src]; x1, y1 = pos[e.dst]
+            xs += [x0, x1, None]; ys += [y0, y1, None]
+        if xs:
+            fig.add_trace(go.Scatter(x=xs, y=ys, mode="lines", name=rel, hoverinfo="skip",
+                                     line=dict(color=color, width=width, dash=dash), opacity=0.8))
+
+    def node_color(n):
+        if n.provenance == "fast":
+            return _FAST_COLOR
+        if n.provenance == "task":
+            return _TASK_COLOR
+        return _KIND_COLOR.get(n.kind, _KIND_COLOR[None])
+
+    def node_symbol(n):
+        return {"class": "circle", "individual": "square", "event": "diamond"}.get(str(n.node_type), "circle")
+
+    groups = {"FAST concept": [], "task category": [], "user tag": []}
+    for nid in chosen:
+        n = nodes[nid]
+        grp = "FAST concept" if n.provenance == "fast" else "task category" if n.provenance == "task" else "user tag"
+        groups[grp].append(nid)
+    for grp, ids in groups.items():
+        if not ids:
+            continue
+        fig.add_trace(go.Scatter(
+            x=[pos[i][0] for i in ids], y=[pos[i][1] for i in ids], mode="markers+text", name=grp,
+            text=[nodes[i].label if (grp != "FAST concept" or len(ids) <= 60) else "" for i in ids],
+            textposition="top center", textfont=dict(size=10),
+            marker=dict(size=[14 if grp != "FAST concept" else 9 for _ in ids],
+                        color=[node_color(nodes[i]) for i in ids],
+                        symbol=[node_symbol(nodes[i]) for i in ids],
+                        line=dict(width=1, color="#0f172a")),
+            hovertext=[f"{nodes[i].label}<br>type: {nodes[i].node_type}<br>kind: {nodes[i].kind or '·'}<br>provenance: {nodes[i].provenance}"
+                       for i in ids],
+            hoverinfo="text",
+        ))
+    fig.update_layout(height=640, showlegend=True, margin=dict(l=10, r=10, t=10, b=10),
+                      xaxis=dict(visible=False), yaxis=dict(visible=False),
+                      legend=dict(orientation="h", y=-0.02), plot_bgcolor="rgba(0,0,0,0)", paper_bgcolor="rgba(0,0,0,0)")
+    st.plotly_chart(fig, use_container_width=True)
+    st.caption("Circles are classes, squares individuals, diamonds events. Blue nodes are FAST concepts, green the task categories, "
+               "other colours user tags by kind. Solid blue edges are kinds and instances, dashed amber parts, purple aspects, "
+               "grey dotted FAST links not yet typed.")
+
+    # ---------------- assertion log ----------------
+    with st.expander("Assertion log", expanded=False):
+        if config.USER_ASSERTIONS_PATH.exists():
+            log = pd.read_csv(config.USER_ASSERTIONS_PATH).sort_values("timestamp", ascending=False)
+            st.dataframe(log[["timestamp", "user", "src_label", "relation", "dst_label", "accepted", "promoted", "violations"]],
+                         use_container_width=True, hide_index=True)
+        else:
+            st.caption("No assertions yet.")
+    with st.expander("Unclassified FAST links (the queue)", expanded=False):
+        qp = config.TAG_DATA_DIR / "ontology_unclassified_queue.csv"
+        if qp.exists():
+            q = pd.read_csv(qp)
+            st.caption(f"{len(q):,} FAST broader links whose type (kind, part, aspect) is not yet determined.")
+            st.dataframe(q.sample(min(25, len(q)), random_state=1)[["src_label", "dst_label"]], use_container_width=True, hide_index=True)
+        else:
+            st.caption("Queue not built.")
 
 
 def tab_semantic_search(
@@ -2996,8 +3169,8 @@ def main():
     ts_coverage = df["created_dt"].notna().mean() if "created_dt" in df.columns else 0.0
     st.caption(f"Timestamps present for ~{ts_coverage*100:.1f}% of documents.")
 
-    tab1, tab2, tab3 = st.tabs(
-        ["Semantic & Lexical Search", "RAG Context", "Analytics"]
+    tab1, tab2, tab3, tab4 = st.tabs(
+        ["Semantic & Lexical Search", "RAG Context", "Analytics", "Ontology"]
     )
 
     with tab1:
@@ -3019,6 +3192,9 @@ def main():
 
     with tab3:
         tab_analytics(df)
+
+    with tab4:
+        tab_ontology(load_kb() if config.ONTOLOGY_NODES_PATH.exists() else None, st.session_state.get("user_id"))
 
 
 if __name__ == "__main__":
