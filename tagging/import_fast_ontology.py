@@ -28,9 +28,11 @@ def main():
     print(rep.summary())
     nodes_path = config.TAG_DATA_DIR / "ontology_nodes.csv"
     edges_path = config.TAG_DATA_DIR / "ontology_edges.csv"
+    queue_path = config.TAG_DATA_DIR / "ontology_unclassified_queue.csv"
     onto.nodes_df().to_csv(nodes_path, index=False)
     onto.edges_df().to_csv(edges_path, index=False)
-    print(f"wrote {nodes_path}\nwrote {edges_path}\n({time.time()-t0:.0f}s)")
+    pd.DataFrame(rep.queue, columns=["src_id", "dst_id", "src_label", "dst_label"]).to_csv(queue_path, index=False)
+    print(f"wrote {nodes_path}\nwrote {edges_path}\nwrote {queue_path}  ({len(rep.queue):,} edges for human / classifier typing)\n({time.time()-t0:.0f}s)")
 
 
 if __name__ == "__main__":
