@@ -1725,7 +1725,7 @@ def _unit_line(r: pd.Series, subreddit_key: str, corpus_path: str, max_chars: in
 def _kind_select(key: str):
     kind = st.selectbox(
         "Kind of tag", ["(not sure)"] + list(kb.T.KINDS.keys()),
-        format_func=lambda k: k if k == "(not sure)" else f"{kb.T.KINDS[k]['label']} — {kb.T.KINDS[k]['help']}",
+        format_func=lambda k: k if k == "(not sure)" else f"{kb.T.KINDS[k]['label']}: {kb.T.KINDS[k]['help']}",
         key=key,
     )
     return None if kind == "(not sure)" else kind
@@ -1785,7 +1785,7 @@ def render_tag_entry(df, row, base_key, subreddit_key, corpus_path, model,
                     if len(replies) > 5:
                         st.caption(f"… and {len(replies)-5} more")
 
-        tab_guided, tab_onto = st.tabs(["Guided — the system proposes, you accept", "Ontologist — you assert the relations"])
+        tab_guided, tab_onto = st.tabs(["Guided: the system integrates your tags", "Ontologist: you create the relations"])
 
         # ================= Guided =================
         with tab_guided:
@@ -1800,7 +1800,7 @@ def render_tag_entry(df, row, base_key, subreddit_key, corpus_path, model,
                 for raw_lab in raw_tag_labels:
                     nid = kb.resolve(onto, raw_lab)
                     if nid is not None and onto.nodes[nid].label.lower() != raw_lab.lower():
-                        st.info(f"'{raw_lab}' already exists as **{onto.nodes[nid].label}** — it will be attached to that concept.")
+                        st.info(f"'{raw_lab}' already exists as **{onto.nodes[nid].label}**. It will be attached to that concept.")
                     bridge = suggest_tags_for_typed_label(raw_lab, model, user_tags_suggest_df, user_tag_labels, user_tag_emb,
                                                           vocab_df, vocab_emb, top_k_user=3, top_k_controlled=4)
                     anchors = [(r["tag_label"], r["score"], "controlled") for r in bridge["controlled"]] + \
@@ -1809,7 +1809,7 @@ def render_tag_entry(df, row, base_key, subreddit_key, corpus_path, model,
                     if gnn_preview is not None and not gnn_preview.empty:
                         anchors += [(r["predicted_control_tag"], float(r["score"]), "gnn") for _, r in gnn_preview.iterrows()]
                     props = kb.proposals(onto, raw_lab, src_type, anchors)
-                    st.markdown(f"**{raw_lab}** — proposed placements:")
+                    st.markdown(f"**{raw_lab}**: proposed placements")
                     if not props:
                         st.caption("no confident proposals; the tag will be created on its own (add relations later, or use the Ontologist tab).")
                         continue
@@ -2943,7 +2943,7 @@ def main():
     st.caption("Structure without vocabulary homogenization - semantic + graph-mediated tagging over filtered Reddit corpora.")
 
     with st.sidebar:
-        with st.expander("📖 Guide — how to tag, what the relations mean", expanded=False):
+        with st.expander("📖 Guide: how to tag, what the relations mean", expanded=False):
             st.markdown(GUIDE_MD)
 
         st.markdown("### Who is tagging")

@@ -141,7 +141,29 @@ The overlay/shared split is what lets users disagree with the system — or with
 
 ---
 
-## 9. Worked examples
+## 9. Setting-invariant vs. task-relative
+
+The method has two parts, and it matters for the presentation (and the paper) which claims belong to which.
+
+**Setting-invariant.** These hold for any corpus and any coding task; they are the contribution of the method itself:
+
+- the relation vocabulary and its formal properties (§3), the composition rules, and the checker `Q` (§4);
+- identity in node ids rather than strings; labels free, alternates preserved (§7);
+- the import of a SKOS vocabulary into typed relations by rule, with the untyped remainder kept navigable (§5);
+- the three strata and the overlay → shared promotion by independent agreement (§8);
+- proposals from evidence (semantic neighbours, usage, learned relation scores) that a user accepts or overrules, and the logging of both as training signal.
+
+**Task-relative.** These are supplied by the researcher for a particular study and are expected to differ between studies:
+
+- the *kinds* of tag a coding task needs (`tagsynapse/task_ontology.py`): here Topic, Actor, Stance, Frame, Discursive role, Event, chosen for qualitative coding of threaded AI discourse;
+- the seeds under each kind (the discursive roles ship seeded; stances and frames are the researcher's);
+- the tagging pathways (which conjunctions of kinds answer the study's questions) and the topics of interest.
+
+The two meet at one point: a task-relative kind is just a root **class** in the user layer, so its tags obey the same invariant relations, inheritance and checks as everything else. Swapping the task means swapping `KINDS`, not the method.
+
+---
+
+## 10. Worked examples
 
 | Tag | Type | Assertions | Reasoning |
 |---|---|---|---|
@@ -158,7 +180,7 @@ The overlay/shared split is what lets users disagree with the system — or with
 
 ---
 
-## 10. Sources
+## 11. Sources
 
 - Brachman, R. J. (1983). What IS-A is and isn't: An analysis of taxonomic links in semantic networks. *IEEE Computer*, 16(10).
 - W3C (2012). OWL 2 Web Ontology Language Primer — `rdfs:subClassOf`, `rdf:type`, `owl:equivalentClass`, punning.

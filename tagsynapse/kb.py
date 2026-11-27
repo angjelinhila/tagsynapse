@@ -229,7 +229,7 @@ def assert_user(onto: Ontology, user: str, src_label: str, relation: str, dst_la
     if dec:
         promoted = bool(onto.promote(src, relation, dst, min_users=min_users, provenance=f"user:{user}"))
         msg = (f"✓ {onto.nodes[src].label} {USER_RELATIONS[relation]} {onto.nodes[dst].label}"
-               + (" — added to the shared graph." if promoted else f" — recorded in your view; shared once {min_users} users agree."))
+               + (". Added to the shared graph." if promoted else f". Recorded in your view; shared once {min_users} users agree."))
     else:
         msg = f"Not added: {explain(dec.violations)}."
 
