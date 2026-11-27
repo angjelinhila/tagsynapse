@@ -73,11 +73,14 @@ tagsynapse/
 ├── docs/
 │   ├── BLUEPRINT.md          # full design doc: purpose, architecture, pipeline, research design
 │   ├── TAG_MODEL.md          # formal model: every set, score and update rule
+│   ├── ONTOLOGY.md           # typed relations, node types, inheritance, constraints, strata
 │   ├── EVALUATION.md         # what we measure, computable-now vs. study-dependent, snapshot history
 │   └── assets/               # banners + figures (see assets/README.md for the palette)
 ├── tagsynapse/               # importable core - no streamlit / torch imports, unit-tested
 │   ├── config.py             # every path and knob, env-overridable; one file, one glance
-│   ├── relations.py          # R_ont / R_emp vocabulary + raw-relation bucketing
+│   ├── relations.py          # typed relation vocabulary with formal properties; nav bucketing
+│   ├── ontology.py           # the TKG as a typed ontology: layers, closure, inheritance, promotion
+│   ├── constraints.py        # the checker Q: domain/range, leaves, acyclicity, facet, part≠kind
 │   ├── usage.py              # co-use counts, Jaccard, PMI, behavioural subsumption
 │   ├── text.py               # tokenisation shared by the lexical search paths
 │   └── store.py              # read/write the runtime tagging CSVs
@@ -187,7 +190,10 @@ snapshots are recorded over time, is all in **[`docs/EVALUATION.md`](docs/EVALUA
 - [ ] Suggestion-shown logging in the app — unblocks `tag_acceptance_rate` per condition
 - [ ] Controlled study with M0 / M1 / M2 conditions — unblocks every study-dependent metric
 - [ ] Relation classifier `g_φ(f, c)` for new-tag placement (TAG_MODEL §10) — today placement is similarity-only
-- [ ] Constraint checker `Q(f, r, c)` before any edge lands in the ontology (TAG_MODEL §13)
+- [x] Typed ontology (`is_a` / `instance_of` / `part_of` / `member_of` / `aspect_of` / `has_version`) with formal properties, inheritance, reachability, overlay→shared promotion, and the constraint checker `Q` — `tagsynapse/ontology.py`, `constraints.py`, `docs/ONTOLOGY.md`
+- [ ] Identity module: normalization, near-string, synonymy-by-substitutability; polysemy detection from usage
+- [ ] FAST import into the typed ontology (facet → node type; subdivisions → `aspect_of`)
+- [ ] App: proposals UI over the typed layer (system proposes placement, user confirms or overrules into their overlay)
 
 ---
 
@@ -196,6 +202,7 @@ snapshots are recorded over time, is all in **[`docs/EVALUATION.md`](docs/EVALUA
 - **[Project Blueprint](docs/BLUEPRINT.md)** — conceptual architecture and system design
 - **[Formal Tag Model](docs/TAG_MODEL.md)** — mathematical specification of the TKG, relation inference, graph
   learning, and retrieval model
+- **[Ontology](docs/ONTOLOGY.md)** — typed relations with formal properties, node types, inheritance, the constraint checker, the overlay/shared strata
 - **[Evaluation Framework](docs/EVALUATION.md)** — metrics, tiers, and the snapshot-history mechanism
 
 ## Paper

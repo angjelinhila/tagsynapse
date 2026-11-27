@@ -7,6 +7,8 @@ This document specifies the formal model underlying **TagSynapse**: its vocabula
 
 Where a section has a direct implementation it is noted inline: §7 and §11 are `tagsynapse/usage.py`; §2's relation classes are `tagsynapse/relations.py`; §23's conditions are the study design in `EVALUATION.md`.
 
+**Amendment (Nov 2026):** the relation model of §2–3 and the constraints of §13 are superseded in detail by [`ONTOLOGY.md`](ONTOLOGY.md), which splits SKOS `broader` into typed ontological relations (`is_a`, `instance_of`, `part_of`, `member_of`, `aspect_of`, `has_version`) with formal properties, derives the navigational hierarchy from them, and specifies inheritance, reachability and the checker $Q$. The notation of this document still holds; `broader` here should be read as the derived navigational relation of ONTOLOGY.md §6.
+
 ---
 
 ## 1. Objects, Users, and Vocabularies

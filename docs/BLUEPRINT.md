@@ -128,6 +128,8 @@ A concept may originate as a user-generated tag and later become structurally st
 
 ## 5. Relation Model
 
+> The relation model below is the SKOS-level view. Its ontological refinement — typed relations with formal properties, node types, inheritance and the constraint checker — is specified in [`ONTOLOGY.md`](ONTOLOGY.md).
+
 <p align="center"><img src="assets/relations.svg" alt="Ontological vs empirical relation classes" width="88%"></p>
 
 TagSynapse distinguishes formal conceptual structure from observed collaborative behavior.
