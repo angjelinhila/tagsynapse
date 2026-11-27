@@ -1936,9 +1936,30 @@ def tab_semantic_search(
                     help="0 = no filter. Default is the corpus 10th percentile, which drops conversational filler.",
                 )
 
+        # Date range - any corpus with parseable dates. Streamlit's slider takes
+        # date objects; created_dt is tz-aware UTC so compare on .date().
+        date_range = None
+        if "created_dt" in df.columns and df["created_dt"].notna().any():
+            d_min = df["created_dt"].min().date()
+            d_max = df["created_dt"].max().date()
+            if d_min < d_max:
+                date_range = st.slider(
+                    "Date range",
+                    min_value=d_min, max_value=d_max, value=(d_min, d_max),
+                    format="MMM YYYY", key=f"date_range_{subreddit_key}",
+                )
+                if date_range == (d_min, d_max):
+                    date_range = None  # full span = no filter
+
+        filters_active = bool(date_range) or (is_threads and (unit_choice != "All units" or bool(min_sim_ai)))
+
         def _passes(row) -> bool:
             if not (prop_len_range[0] <= row["text_len"] <= prop_len_range[1]):
                 return False
+            if date_range is not None:
+                dt = row.get("created_dt")
+                if pd.isna(dt) or not (date_range[0] <= dt.date() <= date_range[1]):
+                    return False
             if is_threads:
                 if row.get("is_stub", False):
                     return False
@@ -1982,7 +2003,10 @@ def tab_semantic_search(
         with st.spinner("Embedding query and searching FAISS..."):
             try:
                 q_vec = embed_query(model, query_str)
-                indices, distances = faiss_search(q_vec, k=k_faiss)
+                # Filters are applied after retrieval, so over-fetch when any is
+                # active or a narrow date range would return almost nothing.
+                fetch_k = min(max(k_faiss * 8, 100), 1000) if filters_active else k_faiss
+                indices, distances = faiss_search(q_vec, k=fetch_k)
             except Exception as e:
                 st.error(f"Error during FAISS search: {e}")
                 return
@@ -1996,7 +2020,9 @@ def tab_semantic_search(
                     continue
             except Exception:
                 pass
-            faiss_rows.append((rank, idx, dist, row))
+            faiss_rows.append((len(faiss_rows) + 1, idx, dist, row))
+            if len(faiss_rows) >= k_faiss:
+                break
 
     tfidf_rows = []
     if retrieval_mode in ("Lexical (TF-IDF ranked)", "Hybrid (FAISS ∩ TF-IDF)"):
@@ -2006,13 +2032,16 @@ def tab_semantic_search(
             with st.spinner("Running lexical retrieval (TF-IDF)..."):
                 q_vec = tfidf_vec.transform([query_str])
                 sims = cosine_similarity(q_vec, tfidf_mat).ravel()
-                top_idx = np.argsort(sims)[::-1][:k_lex]
-                for rank, idx in enumerate(top_idx, start=1):
+                fetch_k = min(max(k_lex * 8, 200), len(sims)) if filters_active else k_lex
+                top_idx = np.argsort(sims)[::-1][:fetch_k]
+                for idx in top_idx:
                     score = sims[idx]
                     row = df.iloc[int(idx)]
                     if not _passes(row):
                         continue
-                    tfidf_rows.append((rank, idx, score, row))
+                    tfidf_rows.append((len(tfidf_rows) + 1, idx, score, row))
+                    if len(tfidf_rows) >= k_lex:
+                        break
 
     bool_rows = []
     if retrieval_mode == "Lexical (Boolean AND filter)":
@@ -2031,12 +2060,15 @@ def tab_semantic_search(
             st.warning("BM25 index not available (corpus too large or not built).")
         else:
             with st.spinner("Running BM25 scoring over corpus..."):
-                ranked = bm25_search(query_str, bm25_index, k=k_lex)
-            for rank, (idx, score) in enumerate(ranked, start=1):
+                fetch_k = min(max(k_lex * 8, 200), len(df)) if filters_active else k_lex
+                ranked = bm25_search(query_str, bm25_index, k=fetch_k)
+            for idx, score in ranked:
                 row = df.iloc[int(idx)]
                 if not _passes(row):
                     continue
-                bm25_rows.append((rank, idx, score, row))
+                bm25_rows.append((len(bm25_rows) + 1, idx, score, row))
+                if len(bm25_rows) >= k_lex:
+                    break
 
     if retrieval_mode == "Dense (FAISS)":
         rows = faiss_rows
