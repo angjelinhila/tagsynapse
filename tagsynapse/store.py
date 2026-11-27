@@ -17,7 +17,7 @@ import pandas as pd
 from . import config
 
 USER_TAG_COLS = ["tag_id", "tag_label", "parent_tag_label"]
-ASSIGN_COLS = ["subreddit_key", "corpus_path", "doc_id", "row_id", "tag_label"]
+ASSIGN_COLS = ["subreddit_key", "corpus_path", "doc_id", "row_id", "tag_label", "user", "timestamp"]
 CANON_COLS = ["original_label", "canonical_label", "similarity", "subreddit_key", "corpus_path", "row_id", "timestamp"]
 
 
@@ -51,11 +51,15 @@ def load_tag_assignments(path: Path = None) -> pd.DataFrame:
         df = pd.read_csv(path)
     else:
         df = pd.DataFrame(columns=ASSIGN_COLS)
+    for col in ("user", "timestamp"):          # files written before provenance was recorded
+        if col not in df.columns:
+            df[col] = "anonymous" if col == "user" else ""
     if not df.empty:
         df["subreddit_key"] = df["subreddit_key"].astype(str)
         df["corpus_path"] = df["corpus_path"].astype(str)
         df["tag_label"] = df["tag_label"].astype(str)
         df["row_id"] = pd.to_numeric(df["row_id"], errors="coerce").fillna(-1).astype("int64")
+        df["user"] = df["user"].fillna("anonymous").astype(str)
     return df
 
 

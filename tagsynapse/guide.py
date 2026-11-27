@@ -33,6 +33,10 @@ In the threads corpus a unit is a submission or a comment inside a reply tree, a
 
 The **Ontology** tab shows the global user tag graph: your tags, the task categories they hang under, the FAST concepts they attach to, and every typed relation, coloured by kind and provenance, with the unclassified FAST links in grey. Watch it as you tag. Structure should appear where you put it and nowhere else.
 
+#### Coding
+
+The **Coding** tab is where tags become findings. Filter by tagger, kind or thread; count tags by user, community, thread, kind or unit type; see which tags occur together within a unit, a thread or an author; and collocate: every unit (or thread) carrying any of one set of tags together with any of another. In the threads corpus you can also ask for reply pairs: a unit tagged X whose direct reply is tagged Y, which is how a *claim* answered by a *counter-claim* is found. With "count a tag as any kind of it" on, a search for *skeptical* also finds everything you filed beneath it. Every table downloads as CSV.
+
 #### What you gain
 
 Your tags stay in your words. The graph does the integrating: a search on *intelligent agents* reaches posts you tagged *agentic AI*; a search on a skeptical stance reaches every unit coded with any skeptical stance you later refine. The vocabulary grows with the corpus instead of being fixed in advance, and the relations you confirm teach the system to propose better ones.

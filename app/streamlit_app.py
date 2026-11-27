@@ -34,6 +34,7 @@ from sklearn.metrics.pairwise import cosine_similarity
 
 from tagsynapse import config, store
 from tagsynapse import kb
+from tagsynapse import coding
 from tagsynapse import task_ontology as _T
 kb.T = _T
 from tagsynapse.guide import GUIDE_MD
@@ -178,6 +179,8 @@ def add_tags_to_doc(
                             "doc_id": doc_id if doc_id is not None else "",
                             "row_id": this_row_id,
                             "tag_label": label,
+                            "user": st.session_state.get("user_id", "anonymous"),
+                            "timestamp": pd.Timestamp.utcnow().isoformat(),
                         }]
                     ),
                 ],
@@ -2061,6 +2064,119 @@ def tab_ontology(onto, user: str | None):
             st.caption("Queue not built.")
 
 
+# ---------------------------------------------------------------------------
+# Coding tab: sort, count, collocate
+# ---------------------------------------------------------------------------
+def _show_units(df: pd.DataFrame, row_ids, subreddit_key: str, corpus_path: str, limit: int = 40):
+    sub = df[df["row_id"].isin(list(row_ids))]
+    if "thread_id" in sub.columns and "created_dt" in sub.columns:
+        sub = sub.sort_values(["thread_id", "created_dt"])
+    for _, r in sub.head(limit).iterrows():
+        hdr = f"`row_id={int(r['row_id'])}` · `{r.get('author', '[unknown]')}`"
+        if _is_thread_corpus(df):
+            hdr += " · 📄 submission" if r.get("type") == "submission" else f" · 💬 depth {int(r.get('depth', 0))}"
+        own = get_tags_for_doc(subreddit_key, corpus_path, int(r["row_id"]))
+        if own:
+            hdr += f" · tags: {', '.join(own)}"
+        st.markdown(hdr)
+        st.markdown(str(r.get("text", ""))[:600] + ("…" if len(str(r.get("text", ""))) > 600 else ""))
+        st.markdown("---")
+    if len(sub) > limit:
+        st.caption(f"… {len(sub) - limit} more not shown; download the table for all.")
+
+
+def tab_coding(df: pd.DataFrame, subreddit_key: str, corpus_path: str, onto):
+    st.subheader("Coding: sort, count, collocate")
+    assign = load_tag_assignments()
+    table = coding.coding_table(assign, df, subreddit_key, corpus_path, onto, kb.resolve)
+    if table.empty:
+        st.info("No tags on this corpus yet.")
+        return
+
+    f1, f2, f3, f4 = st.columns(4)
+    users = sorted(table["user"].dropna().unique())
+    kinds = sorted(k for k in table["kind"].dropna().unique())
+    threads = sorted(table["thread_id"].dropna().astype(str).unique())
+    sel_users = f1.multiselect("Tagger", users, default=[], key="cod_users")
+    sel_kinds = f2.multiselect("Kind", kinds, default=[], key="cod_kinds")
+    sel_threads = f3.multiselect("Thread", threads, default=[], key="cod_threads",
+                                 format_func=lambda t: (df.loc[df["thread_id"] == t, "title"].iloc[0][:50] if "title" in df.columns and (df["thread_id"] == t).any() else t))
+    expand_hier = f4.checkbox("Count a tag as any kind of it", value=True, key="cod_expand",
+                              help="A unit tagged 'hype-critical' also counts for 'skeptical' if hype-critical is a kind of skeptical.")
+    view = table.copy()
+    if sel_users:
+        view = view[view["user"].isin(sel_users)]
+    if sel_kinds:
+        view = view[view["kind"].isin(sel_kinds)]
+    if sel_threads:
+        view = view[view["thread_id"].astype(str).isin(sel_threads)]
+    st.caption(f"{len(view):,} assignments · {view['row_id'].nunique():,} units · {view['thread_id'].nunique():,} threads · "
+               f"{view['user'].nunique()} tagger(s) · {view['tag_label'].nunique()} distinct tags")
+
+    st.markdown("#### Tag frequencies")
+    by = st.radio("Count by", ["user", "community", "thread", "kind", "type"], horizontal=True, key="cod_by")
+    piv = coding.counts_by(view, by)
+    if not piv.empty:
+        st.dataframe(piv, use_container_width=True)
+        st.download_button("Download counts (CSV)", piv.to_csv().encode(), f"tag_counts_by_{by}.csv", key="cod_dl_counts")
+
+    st.markdown("#### Co-occurrence")
+    level = st.radio("Tags that occur together within the same…", ["unit", "thread", "author"], horizontal=True, key="cod_level")
+    co = coding.cooccurrence(view, level)
+    if co.empty:
+        st.caption("No co-occurring pairs at this level yet.")
+    else:
+        st.dataframe(co.head(50).style.format({"jaccard": "{:.2f}", "pmi": "{:.2f}"}), use_container_width=True, hide_index=True)
+
+    st.markdown("#### Collocation")
+    all_tags = sorted(view["tag_label"].unique())
+    c1, c2, c3 = st.columns([2, 2, 1])
+    tags_a = c1.multiselect("Units carrying any of…", all_tags, key="cod_a")
+    tags_b = c2.multiselect("…together with any of (optional)", all_tags, key="cod_b")
+    clevel = c3.radio("within the same", ["unit", "thread"], key="cod_clevel")
+    if tags_a:
+        A = coding.expand_tags(onto, tags_a, resolve=kb.resolve) if expand_hier else set(tags_a)
+        B = coding.expand_tags(onto, tags_b, resolve=kb.resolve) if (expand_hier and tags_b) else set(tags_b)
+        hits = coding.collocate(view, A, B, level=clevel)
+        if hits.empty:
+            st.info("Nothing matches.")
+        else:
+            key = coding.LEVEL_KEY[clevel]
+            st.write(f"**{len(hits):,}** {clevel}(s) match" + (f" (expanded: {', '.join(sorted(A))[:200]})" if expand_hier and len(A) > len(tags_a) else ""))
+            st.dataframe(hits, use_container_width=True, hide_index=True)
+            st.download_button("Download matches (CSV)", hits.to_csv(index=False).encode(), "collocation.csv", key="cod_dl_colloc")
+            if clevel == "unit":
+                _show_units(df, hits[key].tolist(), subreddit_key, corpus_path)
+            else:
+                rows = view[view["thread_id"].isin(hits[key])]["row_id"].unique()
+                _show_units(df, rows, subreddit_key, corpus_path)
+
+    if _is_thread_corpus(df):
+        st.markdown("#### Reply structure")
+        st.caption("A unit tagged X whose direct reply is tagged Y (claim answered by counter-claim).")
+        r1, r2 = st.columns(2)
+        tp = r1.multiselect("Parent tagged…", all_tags, key="cod_rp")
+        tc = r2.multiselect("…and the reply tagged", all_tags, key="cod_rc")
+        if tp and tc:
+            P = coding.expand_tags(onto, tp, resolve=kb.resolve) if expand_hier else set(tp)
+            C = coding.expand_tags(onto, tc, resolve=kb.resolve) if expand_hier else set(tc)
+            pairs = coding.reply_pairs(view, df, P, C)
+            if pairs.empty:
+                st.info("No such reply pairs yet.")
+            else:
+                st.write(f"**{len(pairs):,}** reply pair(s)")
+                st.dataframe(pairs, use_container_width=True, hide_index=True)
+                for _, pr in pairs.head(10).iterrows():
+                    with st.container(border=True):
+                        st.markdown("**Parent** · " + _unit_line(df[df.row_id == pr.parent_row_id].iloc[0], subreddit_key, corpus_path, 300))
+                        st.markdown("**Reply** · " + _unit_line(df[df.row_id == pr.child_row_id].iloc[0], subreddit_key, corpus_path, 300))
+
+    with st.expander("Full coding table", expanded=False):
+        show_cols = [c for c in ["row_id", "tag_label", "kind", "user", "timestamp", "thread_id", "author", "type", "depth", "created_dt"] if c in view.columns]
+        st.dataframe(view[show_cols].sort_values(["thread_id", "row_id"]), use_container_width=True, hide_index=True)
+        st.download_button("Download coding table (CSV)", view[show_cols].to_csv(index=False).encode(), "coding_table.csv", key="cod_dl_table")
+
+
 def tab_semantic_search(
     df: pd.DataFrame,
     model,
@@ -3169,8 +3285,8 @@ def main():
     ts_coverage = df["created_dt"].notna().mean() if "created_dt" in df.columns else 0.0
     st.caption(f"Timestamps present for ~{ts_coverage*100:.1f}% of documents.")
 
-    tab1, tab2, tab3, tab4 = st.tabs(
-        ["Semantic & Lexical Search", "RAG Context", "Analytics", "Ontology"]
+    tab1, tab2, tab3, tab4, tab5 = st.tabs(
+        ["Semantic & Lexical Search", "RAG Context", "Analytics", "Ontology", "Coding"]
     )
 
     with tab1:
@@ -3195,6 +3311,9 @@ def main():
 
     with tab4:
         tab_ontology(load_kb() if config.ONTOLOGY_NODES_PATH.exists() else None, st.session_state.get("user_id"))
+
+    with tab5:
+        tab_coding(df, chosen_key, corpus_path, load_kb() if config.ONTOLOGY_NODES_PATH.exists() else None)
 
 
 if __name__ == "__main__":
