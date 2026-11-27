@@ -1432,6 +1432,15 @@ def faiss_search(vector: np.ndarray, k: int = 5):
     return [i for i, _ in pairs], [d for _, d in pairs]
 
 
+def _is_thread_corpus(df: pd.DataFrame) -> bool:
+    """True for the full-threads corpus (units are submissions/comments with depth),
+    False for propositions corpora. Gates every threads-only control."""
+    if "type" not in df.columns or "depth" not in df.columns:
+        return False
+    vals = set(df["type"].dropna().astype(str).unique())
+    return bool(vals) and vals <= {"submission", "comment"}
+
+
 def get_thread_context(df: pd.DataFrame, thread_id, exclude_row_id=None, limit=10):
     if "thread_id" not in df.columns:
         return pd.DataFrame()
@@ -1902,12 +1911,44 @@ def tab_semantic_search(
 
         min_len = int(df["text_len"].min())
         max_len = int(df["text_len"].max())
+        is_threads = _is_thread_corpus(df)
         prop_len_range = st.slider(
-            "Proposition length (characters)",
+            "Text length (characters)" if is_threads else "Proposition length (characters)",
             min_value=min_len,
             max_value=max_len,
             value=(min_len, min(min_len + 1000, max_len)),
         )
+
+        # Thread-corpus-only controls. Propositions corpora have neither units nor sim_ai.
+        unit_choice = "All units"
+        min_sim_ai = None
+        if is_threads:
+            unit_choice = st.radio(
+                "Unit type", ["All units", "Submissions only", "Comments only"],
+                horizontal=True, key=f"unit_type_{subreddit_key}",
+            )
+            if "sim_ai" in df.columns and df["sim_ai"].notna().any():
+                p10 = float(np.nanpercentile(df["sim_ai"], 10))
+                min_sim_ai = st.slider(
+                    "Min AI-relevance (cosine to topic centroid)",
+                    min_value=0.0, max_value=1.0, value=round(p10, 2), step=0.01,
+                    key=f"min_sim_ai_{subreddit_key}",
+                    help="0 = no filter. Default is the corpus 10th percentile, which drops conversational filler.",
+                )
+
+        def _passes(row) -> bool:
+            if not (prop_len_range[0] <= row["text_len"] <= prop_len_range[1]):
+                return False
+            if is_threads:
+                if row.get("is_stub", False):
+                    return False
+                if unit_choice == "Submissions only" and row.get("type") != "submission":
+                    return False
+                if unit_choice == "Comments only" and row.get("type") != "comment":
+                    return False
+                if min_sim_ai and not pd.isna(row.get("sim_ai")) and row["sim_ai"] < min_sim_ai:
+                    return False
+            return True
 
         show_thread_ctx = st.checkbox("Show thread context", value=False)
         show_raw = st.checkbox("Show raw similarity/ids", value=False)
@@ -1948,7 +1989,7 @@ def tab_semantic_search(
 
         for rank, (idx, dist) in enumerate(zip(indices, distances), start=1):
             row = df.iloc[int(idx)]
-            if not (prop_len_range[0] <= row["text_len"] <= prop_len_range[1]):
+            if not _passes(row):
                 continue
             try:
                 if dist < min_sim:
@@ -1969,7 +2010,7 @@ def tab_semantic_search(
                 for rank, idx in enumerate(top_idx, start=1):
                     score = sims[idx]
                     row = df.iloc[int(idx)]
-                    if not (prop_len_range[0] <= row["text_len"] <= prop_len_range[1]):
+                    if not _passes(row):
                         continue
                     tfidf_rows.append((rank, idx, score, row))
 
@@ -1979,7 +2020,7 @@ def tab_semantic_search(
             hit_indices = boolean_and_search(query_str, df, k=k_lex)
         for rank, idx in enumerate(hit_indices, start=1):
             row = df.iloc[int(idx)]
-            if not (prop_len_range[0] <= row["text_len"] <= prop_len_range[1]):
+            if not _passes(row):
                 continue
             bool_rows.append((rank, idx, 1.0, row))
         bool_rows = bool_rows[:k_lex]
@@ -1993,7 +2034,7 @@ def tab_semantic_search(
                 ranked = bm25_search(query_str, bm25_index, k=k_lex)
             for rank, (idx, score) in enumerate(ranked, start=1):
                 row = df.iloc[int(idx)]
-                if not (prop_len_range[0] <= row["text_len"] <= prop_len_range[1]):
+                if not _passes(row):
                     continue
                 bm25_rows.append((rank, idx, score, row))
 
@@ -2051,6 +2092,15 @@ def tab_semantic_search(
     for rank, idx, score_val, row in rows:
         st.markdown("---")
         header = f"**#{rank}** – by `{row.get('author', '[unknown]')}`"
+        if _is_thread_corpus(df):
+            if row.get("type") == "submission":
+                header += " · 📄 **submission**"
+            else:
+                header += f" · 💬 comment (depth {int(row.get('depth', 0))})"
+            if not pd.isna(row.get("sim_ai", np.nan)):
+                header += f" · relevance {row['sim_ai']:.2f}"
+            if row.get("text_source") == "stripped":
+                header += " · _text recovered without punctuation_"
         if "created_dt" in row and not pd.isna(row["created_dt"]):
             header += f" · `{row['created_dt']}`"
         if "subreddit" in df.columns:
@@ -2067,7 +2117,7 @@ def tab_semantic_search(
 
         base_key = f"{subreddit_key}_{int(row['row_id'])}"
 
-        with st.expander("Add tags to this proposition", expanded=False):
+        with st.expander("Add tags to this unit" if _is_thread_corpus(df) else "Add tags to this proposition", expanded=False):
             tag_input_key = f"tag_input_{base_key}"
             parent_input_key = f"parent_tag_input_{base_key}"
 
