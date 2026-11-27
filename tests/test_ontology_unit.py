@@ -98,6 +98,11 @@ def test_acyclic_and_antisymmetric(ai):
     assert ("irreflexive", "is_a") in ai.assert_edge("ai", "is_a", "ai").violations
 
 
+def test_acyclic_across_relation_types(ai):
+    assert ("acyclic", "navigational", "transformer", "nn") in ai.assert_edge("nn", "part_of", "transformer").violations
+    assert ("acyclic", "navigational", "llm", "ai") in ai.assert_edge("ai", "aspect_of", "llm").violations
+
+
 def test_equivalent_vs_hierarchy_conflict(ai):
     assert not ai.assert_edge("agentic", "equivalent", "agents")
     ai.add_node("x", "x", NodeType.CLASS); ai.add_node("y", "y", NodeType.CLASS)
@@ -149,4 +154,4 @@ def test_bucket_maps_typed_and_legacy_names():
     assert R.relation_bucket("aspect_of") == "broader" and R.relation_bucket("has_part") == "narrower"
     assert R.relation_bucket("equivalent") == "equivalence"
     assert R.relation_bucket("user_parent") == "broader" and R.relation_bucket("FAST_REL_42") == "related"
-    assert set(R.NAVIGATIONAL_BROADER) == {"is_a", "instance_of", "part_of", "member_of", "aspect_of", "version_of"}
+    assert set(R.NAVIGATIONAL_BROADER) == {"is_a", "instance_of", "part_of", "member_of", "aspect_of", "version_of", "broader_unclassified"}

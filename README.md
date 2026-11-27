@@ -93,6 +93,7 @@ tagsynapse/
 │   ├── build_tags_embeddings_and_kg.py  # controlled vocab -> embeddings + base KG edge index
 │   ├── build_tag_kg.py                  # full KG: controlled + user tags + prop edges
 │   ├── build_usage_enriched_tag_kg.py   # assignments -> coUsedWith / subsumption / used-node files
+│   ├── import_fast_ontology.py          # FAST subset -> typed ontology_nodes/edges.csv via the checker
 │   └── train_light_tag_gnn.py           # relational GNN over the used subgraph -> predictions
 ├── eval/
 │   ├── metrics.py            # vocabulary-state metrics (live) + study-dependent stubs (raise)
@@ -192,7 +193,7 @@ snapshots are recorded over time, is all in **[`docs/EVALUATION.md`](docs/EVALUA
 - [ ] Relation classifier `g_φ(f, c)` for new-tag placement (TAG_MODEL §10) — today placement is similarity-only
 - [x] Typed ontology (`is_a` / `instance_of` / `part_of` / `member_of` / `aspect_of` / `has_version`) with formal properties, inheritance, reachability, overlay→shared promotion, and the constraint checker `Q` — `tagsynapse/ontology.py`, `constraints.py`, `docs/ONTOLOGY.md`
 - [ ] Identity module: normalization, near-string, synonymy-by-substitutability; polysemy detection from usage
-- [ ] FAST import into the typed ontology (facet → node type; subdivisions → `aspect_of`)
+- [x] FAST import into the typed ontology by rule (subdivisions → `aspect_of`, qualifiers/related → `associated`, head-noun → `is_a`, rest `broader_unclassified`) — `tagging/import_fast_ontology.py`
 - [ ] App: proposals UI over the typed layer (system proposes placement, user confirms or overrules into their overlay)
 
 ---

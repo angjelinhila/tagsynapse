@@ -115,6 +115,14 @@ HAS_VERSION = _r(RelationSpec(
     doc="SWO-style versioning between individuals. GPT-4 has_version gpt-4-0613. Versions are not kinds."))
 _r(RelationSpec("version_of", "ontological", inverse="has_version", domain=IND, range=IND, nav_weight=1.0))
 
+BROADER_UNCLASSIFIED = _r(RelationSpec(
+    "broader_unclassified", "ontological", inverse="narrower_unclassified", transitive=True, antisymmetric=True,
+    domain=CLS, range=CLS, same_type=True, inherits_properties=False, nav_weight=0.9,
+    doc="FAST/SKOS broader whose ontological type (is_a / part_of / aspect_of) has not been determined. "
+        "Navigable, carries no inheritance; typed by rule or by a human, then replaced."))
+_r(RelationSpec("narrower_unclassified", "ontological", inverse="broader_unclassified", transitive=True,
+                antisymmetric=True, domain=CLS, range=CLS, same_type=True))
+
 EQUIVALENT = _r(RelationSpec(
     "equivalent", "ontological", inverse="equivalent", transitive=True, symmetric=True, reflexive=True,
     same_type=True, inherits_properties=True,
@@ -161,6 +169,7 @@ COMPOSITION: dict[tuple[str, str], str] = {
     ("equivalent", "instance_of"): "instance_of",
     ("instance_of", "equivalent"): "instance_of",
     ("equivalent", "equivalent"): "equivalent",
+    ("broader_unclassified", "broader_unclassified"): "broader_unclassified",
 }
 
 # Relations through which class-level properties (node type, facet, constraints) flow downward.

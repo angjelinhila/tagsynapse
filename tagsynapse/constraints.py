@@ -13,7 +13,9 @@ skip everything except node existence):
   same_type            relations that require matching node types (is_a, part_of, equivalent)
   individuals_leaves   an individual/event has no subclasses and no instances
   irreflexive          x R x for antisymmetric relations
-  acyclic              a transitive antisymmetric relation never cycles (is_a, part_of, has_version chain)
+  acyclic              the derived navigational hierarchy never cycles, across relation
+                       types: x is_a y and y part_of x is a cycle even though neither
+                       relation alone sees it
   antisymmetric        y R x already holds, so x R y would contradict it
   facet_consistent     is_a never crosses FAST facets (no cross-facet subclassing)
   equivalent_vs_hier   x ≡ y together with x is_a y (or part_of) is inconsistent
@@ -68,8 +70,12 @@ def check_edge(onto, edge) -> list:
         # would x R y contradict an existing y R x (directly or through closure)?
         if edge.src in onto.out(edge.dst, edge.rel, layers=layers):
             v.append(("antisymmetric", edge.rel, edge.dst, edge.src))
-        if spec.transitive and edge.src in onto.closure(edge.dst, edge.rel, layers=layers):
+        elif spec.transitive and edge.src in onto.closure(edge.dst, edge.rel, layers=layers):
             v.append(("acyclic", edge.rel, edge.dst, edge.src))
+        # ...and across the whole broader family: if src is already navigationally
+        # broader than dst by *any* chain, asserting src-below-dst closes a cycle
+        elif spec.nav_weight is not None and edge.src in onto.broader_nav(edge.dst, layers=layers, max_hops=50):
+            v.append(("acyclic", "navigational", edge.dst, edge.src))
 
     if edge.rel == "is_a":
         sf, df = onto.nodes[edge.src].facet, onto.nodes[edge.dst].facet

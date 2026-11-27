@@ -55,6 +55,7 @@ Reddit tags named things more often than library subject headings do, so the cla
 | `has_version` | `version_of` | | | ✓ | individual → individual | | (`version_of` 1.0) | SWO |
 | `equivalent` | self | ✓ | ✓ | | any → any | ✓ | — | `owl:equivalentClass` / `sameAs` |
 | `associated` | self | | ✓ | | any → any | | — | `skos:related` |
+| `broader_unclassified` | `narrower_unclassified` | ✓ | | ✓ | class → class | ✓ | 0.9 | FAST `broader` pending typing (§5); carries **no** inheritance |
 
 *nav weight* is the relation's contribution when derived into navigational `broader` (§6). Part–whole is deliberately weaker than subclass: a post about attention heads is weaker evidence of being about transformers than a post about LLMs is of being about transformers.
 
@@ -87,7 +88,7 @@ An assertion is refused if any rule fails. Codes are what `constraints.check_edg
 | `individuals_leaves` | an individual or event has no subclasses and no instances; nothing is `instance_of` an individual |
 | `irreflexive` | no x R x for antisymmetric relations |
 | `antisymmetric` | y R x already holds |
-| `acyclic` | a transitive antisymmetric relation never cycles (checked through the closure) |
+| `acyclic` | the derived navigational hierarchy never cycles, **across relation types**: `x is_a y` plus `y part_of x` is refused even though neither relation alone sees the cycle |
 | `facet_consistent` | `is_a` never crosses FAST facets |
 | `equivalent_vs_hier` | x ≡ y together with x is_a / part_of / instance_of / aspect_of y is inconsistent |
 | `part_is_not_kind` | `part_of` and `is_a` on the same pair is the Brachman confusion |
@@ -108,7 +109,7 @@ Empirical relations skip everything but `nodes_exist`: they are observations, no
 
 ### FAST import
 
-FAST facets map to node types: Topical, Form/Genre → class; Personal, Corporate, Geographic, Title → individual; Event, Meeting → event; Chronological is a property, not a node. FAST `broader` triples enter as **unclassified broader** — navigable immediately, typed by rule where a rule applies (facet decides class vs individual; `—…aspects` subdivisions are `aspect_of`; head-noun inclusion suggests `is_a`), and queued for human classification otherwise. Nothing already working stops working; precision is added where it can be justified.
+FAST facets map to node types: Topical, Form/Genre → class; Personal, Corporate, Geographic, Title → individual; Event, Meeting → event; Chronological is a property, not a node. FAST `broader` triples are typed by rule where a rule applies (`tagsynapse/fast_import.py`) and enter as `broader_unclassified` otherwise — navigable at weight 0.9, carrying no inheritance, queued for human classification. Rules, first match wins: a subdivision *X--Y* is `aspect_of` *X* (and `associated` with *Y* if FAST also points there); a parenthetical qualifier *X (Y)* → *Y* is `associated`; head-noun inclusion (*Recurrent neural networks* → *Neural networks*) is `is_a`. FAST `related` is `associated`. Nothing already working stops working; precision is added where it can be justified.
 
 ---
 
