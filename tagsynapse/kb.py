@@ -251,6 +251,42 @@ def proposals(onto: Ontology, label: str, src_type: str, anchors: list[tuple[str
     return sorted(out, key=lambda d: -d["score"])
 
 
+def merge_proposals(base: list[dict], typed: list[dict]) -> list[dict]:
+    """Semantic/user/GNN-preview anchors (default relation by type) merged with
+    typed model proposals: the model's relation wins for a shared target, the
+    higher score is kept, sources are joined."""
+    by_id = {p["target_id"]: dict(p) for p in base}
+    for t in typed:
+        if t["target_id"] in by_id:
+            cur = by_id[t["target_id"]]
+            cur["relation"] = t["relation"]
+            cur["score"] = max(cur["score"], t["score"])
+            cur["source"] = f"{cur['source']}+{t['source']}"
+        else:
+            by_id[t["target_id"]] = dict(t)
+    return sorted(by_id.values(), key=lambda d: -d["score"])
+
+
+PROPOSAL_COLS = ["timestamp", "user", "label", "src_type", "kind", "target_label", "target_id", "relation",
+                 "score", "source", "accepted", "accepted_as"]
+
+
+def log_proposals(user: str, label: str, src_type: str, kind: str | None, shown: list[dict],
+                  accepted: list[tuple[str, str]], path: Path | None = None) -> None:
+    """Record every proposal shown for a label and what became of it. The
+    denominator for acceptance rate per source (EVALUATION.md Tier 2)."""
+    if not shown:
+        return
+    path = path or config.PROPOSAL_LOG_PATH
+    acc = {tgt: rel for rel, tgt in accepted}
+    rows = [{"timestamp": datetime.now(timezone.utc).isoformat(), "user": user, "label": label, "src_type": src_type,
+             "kind": kind, "target_label": p["target_label"], "target_id": p["target_id"], "relation": p["relation"],
+             "score": round(float(p["score"]), 4), "source": p["source"],
+             "accepted": p["target_label"] in acc, "accepted_as": acc.get(p["target_label"], "")} for p in shown]
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame(rows, columns=PROPOSAL_COLS).to_csv(path, mode="a", header=not Path(path).exists(), index=False)
+
+
 def assert_user(onto: Ontology, user: str, src_label: str, relation: str, dst_label: str,
                 src_type: str = "class", dst_type: str = "class", *, path: Path | None = None,
                 min_users: int | None = None) -> tuple[Decision, str]:

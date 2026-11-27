@@ -110,3 +110,18 @@ def test_identity_key_and_normalized_resolution(tmp_path):
     assert kb.identity_match(o, "agentic ai") == (None, "none")
     nid, created, _ = kb.create_tag(o, "a", "Reinforcement Learning", "topic")
     assert nid == "f9" and not created
+
+
+def test_merge_and_log_proposals(tmp_path, monkeypatch):
+    monkeypatch.setattr(_config, "PROPOSAL_LOG_PATH", tmp_path / "proposal_log.csv")
+    base = [{"target_id": "f2", "target_label": "Intelligent agents", "target_type": "class", "relation": "is_a", "score": 0.6, "source": "controlled"},
+            {"target_id": "f1", "target_label": "AI", "target_type": "class", "relation": "is_a", "score": 0.5, "source": "controlled"}]
+    typed = [{"target_id": "f1", "target_label": "AI", "target_type": "class", "relation": "aspect_of", "score": 0.9, "source": "gnn"},
+             {"target_id": "f9", "target_label": "Robotics", "target_type": "class", "relation": "associated", "score": 0.7, "source": "gnn"}]
+    m = kb.merge_proposals(base, typed)
+    assert [p["target_id"] for p in m] == ["f1", "f9", "f2"]
+    assert m[0]["relation"] == "aspect_of" and m[0]["source"] == "controlled+gnn"
+    kb.log_proposals("u", "agentic AI", "class", "topic", m, [("aspect_of", "AI")])
+    log = pd.read_csv(tmp_path / "proposal_log.csv")
+    assert len(log) == 3 and log.loc[log.target_label == "AI", "accepted"].iloc[0] == True
+    assert log.loc[log.target_label == "Robotics", "accepted"].iloc[0] == False

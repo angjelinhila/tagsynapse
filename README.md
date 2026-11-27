@@ -188,9 +188,9 @@ snapshots are recorded over time, is all in **[`docs/EVALUATION.md`](docs/EVALUA
 - [x] Light relational GNN over the used subgraph → `gnn_tag_predictions.csv`
 - [x] Empirical layer: `coUsedWith` edges with Jaccard / PMI / behavioural subsumption
 - [x] Vocabulary-state metrics + snapshot history (`eval/snapshot.py`, `eval/report.py`)
-- [ ] Suggestion-shown logging in the app — unblocks `tag_acceptance_rate` per condition
+- [x] Proposal log: every placement shown in Guided, accepted or not, by source — `proposal_log.csv`
 - [ ] Controlled study with M0 / M1 / M2 conditions — unblocks every study-dependent metric
-- [ ] Relation classifier `g_φ(f, c)` for new-tag placement (TAG_MODEL §10) — today placement is similarity-only
+- [x] Relation-typing model `g_φ`: inductive R-GCN over the typed graph + pair head, trained on rule-typed FAST edges and user assertions/refusals; types the FAST queue and proposes typed placements in Guided — `tagsynapse/learn/`, `tagging/train_relation_model.py`
 - [x] Typed ontology (`is_a` / `instance_of` / `part_of` / `member_of` / `aspect_of` / `has_version`) with formal properties, inheritance, reachability, overlay→shared promotion, and the constraint checker `Q` — `tagsynapse/ontology.py`, `constraints.py`, `docs/ONTOLOGY.md`
 - [ ] Identity module: normalization, near-string, synonymy-by-substitutability; polysemy detection from usage
 - [x] FAST import into the typed ontology by rule (subdivisions → `aspect_of`, qualifiers/related → `associated`, head-noun → `is_a`, rest `broader_unclassified`) — `tagging/import_fast_ontology.py`

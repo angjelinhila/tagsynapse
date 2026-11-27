@@ -203,6 +203,18 @@ def load_kb():
 
 
 @st.cache_resource
+def load_scorer():
+    """The trained relation-typing model (tagging/train_relation_model.py), if present."""
+    try:
+        from tagsynapse.learn.scorer import RelationScorer
+        if RelationScorer.available(config.TAG_DATA_DIR):
+            return RelationScorer(config.TAG_DATA_DIR)
+    except Exception:
+        pass
+    return None
+
+
+@st.cache_resource
 def load_controlled_vocab_and_kg():
     if not TAG_VOCAB_PATH.exists() or not TAG_VOCAB_EMB_PATH.exists():
         return None, None, None
@@ -1797,6 +1809,7 @@ def render_tag_entry(df, row, base_key, subreddit_key, corpus_path, model,
             kind = _kind_select(f"kind_g_{base_key}")
             raw_tag_labels = [t.strip() for t in str(new_tags or "").split(",") if t.strip()]
             accepted: dict[str, list[tuple[str, str]]] = {}
+            shown_props: dict[str, list[dict]] = {}
 
             if raw_tag_labels and onto is not None:
                 src_type = kb.T.node_type_for_kind(kind)
@@ -1821,6 +1834,14 @@ def render_tag_entry(df, row, base_key, subreddit_key, corpus_path, model,
                     if gnn_preview is not None and not gnn_preview.empty:
                         anchors += [(r["predicted_control_tag"], float(r["score"]), "gnn") for _, r in gnn_preview.iterrows()]
                     props = kb.proposals(onto, raw_lab, src_type, anchors)
+                    scorer = load_scorer()
+                    if scorer is not None:
+                        try:
+                            vec = model.encode([raw_lab], convert_to_numpy=True, normalize_embeddings=True)[0]
+                            props = kb.merge_proposals(props, scorer.propose(raw_lab, src_type, text_vec=vec, top_k=4))
+                        except Exception as e:
+                            st.caption(f"(relation model unavailable: {e})")
+                    shown_props[raw_lab] = props
                     st.markdown(f"**{raw_lab}**: proposed placements")
                     if not props:
                         st.caption("no confident proposals; the tag will be created on its own (add relations later, or use the Ontologist tab).")
@@ -1852,6 +1873,8 @@ def render_tag_entry(df, row, base_key, subreddit_key, corpus_path, model,
                                 dec, kmsg = kb.assert_user(onto, who, raw_lab, rel, tgt,
                                                            src_type=str(onto.nodes[nid].node_type), dst_type="class")
                                 (st.info if dec else st.warning)(kmsg)
+                            kb.log_proposals(who, raw_lab, str(onto.nodes[nid].node_type), kind,
+                                             shown_props.get(raw_lab, []), accepted.get(raw_lab, []))
 
                     _finish_tagging(df, row, subreddit_key, corpus_path, model, vocab_df, vocab_emb,
                                     raw_tag_labels, legacy_parent, _typed_guided)
@@ -2055,13 +2078,38 @@ def tab_ontology(onto, user: str | None):
         else:
             st.caption("No assertions yet.")
     with st.expander("Unclassified FAST links (the queue)", expanded=False):
-        qp = config.TAG_DATA_DIR / "ontology_unclassified_queue.csv"
+        qp = config.TAG_DATA_DIR / "queue_predictions.csv"
         if qp.exists():
             q = pd.read_csv(qp)
-            st.caption(f"{len(q):,} FAST broader links whose type (kind, part, aspect) is not yet determined.")
-            st.dataframe(q.sample(min(25, len(q)), random_state=1)[["src_label", "dst_label"]], use_container_width=True, hide_index=True)
+            st.caption(f"{len(q):,} FAST broader links not typed by rule; the relation model's prediction and confidence for each.")
+            st.caption("Predicted: " + ", ".join(f"{k} {v:,}" for k, v in q["predicted"].value_counts().items()))
+            st.dataframe(q.sort_values("prob", ascending=False).head(40)[["src_label", "dst_label", "predicted", "prob"]],
+                         use_container_width=True, hide_index=True)
         else:
-            st.caption("Queue not built.")
+            qp = config.TAG_DATA_DIR / "ontology_unclassified_queue.csv"
+            if qp.exists():
+                q = pd.read_csv(qp)
+                st.caption(f"{len(q):,} FAST broader links whose type is not yet determined (train the relation model to type them).")
+                st.dataframe(q.sample(min(25, len(q)), random_state=1)[["src_label", "dst_label"]], use_container_width=True, hide_index=True)
+            else:
+                st.caption("Queue not built.")
+    rp = config.TAG_DATA_DIR / "relation_model_report.json"
+    if rp.exists():
+        try:
+            import json as _json
+            rep = _json.loads(rp.read_text())["report"]
+            st.caption(f"Relation model: held-out accuracy {rep['accuracy']:.2f}, macro-F1 {rep['macro_f1']}, "
+                       + ", ".join(f"{k} F1 {v['f1']}" for k, v in rep["per_class"].items()))
+        except Exception:
+            pass
+    pl = config.PROPOSAL_LOG_PATH
+    if pl.exists():
+        try:
+            plog = pd.read_csv(pl)
+            by_src = plog.groupby("source")["accepted"].agg(["mean", "size"]).rename(columns={"mean": "acceptance", "size": "shown"})
+            st.caption("Proposal acceptance by source: " + ", ".join(f"{i} {r.acceptance:.0%} of {int(r.shown)}" for i, r in by_src.iterrows()))
+        except Exception:
+            pass
 
 
 # ---------------------------------------------------------------------------
@@ -3232,7 +3280,7 @@ def main():
     st.caption("Structure without vocabulary homogenization - semantic + graph-mediated tagging over filtered Reddit corpora.")
 
     with st.sidebar:
-        with st.expander("📖 Guide: how to tag, what the relations mean", expanded=False):
+        with st.expander(":red[**Guide**]: how to tag, what the relations mean", expanded=False):
             st.markdown(GUIDE_MD)
 
         st.markdown("### Who is tagging")
