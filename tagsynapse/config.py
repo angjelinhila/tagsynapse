@@ -51,6 +51,12 @@ FAISS_INDEX_PATH = os.getenv(
 # Each key maps to candidate corpus files, most-enriched first. The app uses
 # the first one that exists. Paths are relative to INDEX_DIR.
 SUBREDDIT_CONFIG = {
+    "artificial_threads": {
+        "label": "r/artificial – full threads (submissions + comments, 2017–2024 sample)",
+        "corpus_candidates": ["artificial_threads_corpus.csv"],
+        "threads_table": "artificial_threads_threads.csv",
+        "faiss_index": "artificial_threads_faiss.index",
+    },
     "artificial_filtered": {
         "label": "r/artificial – filtered propositions",
         "corpus_candidates": [
