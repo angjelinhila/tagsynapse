@@ -34,6 +34,9 @@ from sklearn.metrics.pairwise import cosine_similarity
 
 from tagsynapse import config, store
 from tagsynapse import kb
+from tagsynapse import task_ontology as _T
+kb.T = _T
+from tagsynapse.guide import GUIDE_MD
 from tagsynapse.relations import relation_bucket as _relation_bucket, RELATIONS as _RELATIONS
 R_INVERSE = {n: sp.inverse for n, sp in _RELATIONS.items() if sp.inverse}
 from tagsynapse.text import STOPWORDS, normalize_rows as _normalize_matrix, tokenize as tokenize_query
@@ -1689,6 +1692,202 @@ def build_concept_network_figure(texts, max_nodes=30, min_edge_weight=1):
 # UI TABS
 # ============================================================
 
+def _thread_neighbours(df: pd.DataFrame, row: pd.Series):
+    """(parent_row|None, replies_df) for a unit in the threads corpus."""
+    if not _is_thread_corpus(df) or "parent_id" not in df.columns:
+        return None, pd.DataFrame()
+    tid = row.get("thread_id")
+    my_id = row.get("comment_id") if row.get("type") == "comment" else tid
+    thread = df[df["thread_id"] == tid]
+    parent = None
+    if row.get("type") == "comment":
+        pid = row.get("parent_id")
+        cand = thread[(thread["comment_id"] == pid)] if pd.notna(pid) else thread.iloc[0:0]
+        if cand.empty:
+            cand = thread[thread["type"] == "submission"]
+        if not cand.empty:
+            parent = cand.iloc[0]
+    replies = thread[(thread["parent_id"] == my_id) & (thread["type"] == "comment")]
+    if "created_dt" in replies.columns:
+        replies = replies.sort_values("created_dt")
+    return parent, replies
+
+
+def _unit_line(r: pd.Series, subreddit_key: str, corpus_path: str, max_chars: int = 220) -> str:
+    tags = get_tags_for_doc(subreddit_key, corpus_path, int(r["row_id"]))
+    typ = "📄" if r.get("type") == "submission" else f"💬 d{int(r.get('depth', 0))}"
+    txt = str(r.get("text", "")).replace("\n", " ")
+    txt = txt[:max_chars] + ("…" if len(txt) > max_chars else "")
+    tag_s = f"  ·  tags: {', '.join(tags)}" if tags else "  ·  (untagged)"
+    return f"{typ} `{r.get('author', '[unknown]')}` — {txt}{tag_s}"
+
+
+def _kind_select(key: str):
+    kind = st.selectbox(
+        "Kind of tag", ["(not sure)"] + list(kb.T.KINDS.keys()),
+        format_func=lambda k: k if k == "(not sure)" else f"{kb.T.KINDS[k]['label']} — {kb.T.KINDS[k]['help']}",
+        key=key,
+    )
+    return None if kind == "(not sure)" else kind
+
+
+def _finish_tagging(df, row, subreddit_key, corpus_path, model, vocab_df, vocab_emb, raw_tag_labels, legacy_parent, typed_actions):
+    """Shared tail of both tabs: legacy write, typed assertions, canonicalisation log."""
+    ok, msg = add_tags_to_doc(subreddit_key, corpus_path, row, ", ".join(raw_tag_labels), legacy_parent)
+    if not ok:
+        st.warning(msg)
+        return
+    st.success(msg)
+    try:
+        typed_actions()
+    except Exception as e:
+        st.warning(f"Typed ontology not updated: {e}")
+    if vocab_df is not None and vocab_emb is not None:
+        canon_rows = []
+        _, canon_details, canon_msg = canonicalize_input_labels_detailed(
+            ", ".join(raw_tag_labels), vocab_df, vocab_emb, model, sim_threshold=0.7)
+        for d in canon_details:
+            canon_rows.append({"original_label": d["original_label"], "canonical_label": d["canonical_label"],
+                               "similarity": d["similarity"], "subreddit_key": subreddit_key,
+                               "corpus_path": corpus_path, "row_id": int(row["row_id"]),
+                               "timestamp": pd.Timestamp.utcnow().isoformat()})
+        if canon_rows:
+            append_canonicalization_events(canon_rows)
+        if canon_msg:
+            st.caption("Anchor suggestions logged: " + canon_msg)
+
+
+def render_tag_entry(df, row, base_key, subreddit_key, corpus_path, model,
+                     user_tags_suggest_df, user_tag_labels, user_tag_emb, vocab_df, vocab_emb, gnn_df):
+    """The Add-tags panel: thread context, then two tabs - Guided (the system
+    proposes, the user accepts) and Ontologist (the user asserts). Both write
+    the legacy user_tags/assignments files AND the typed ontology."""
+    is_threads = _is_thread_corpus(df)
+    onto = load_kb() if config.ONTOLOGY_NODES_PATH.exists() else None
+    who = st.session_state.get("user_id", "anonymous")
+
+    with st.expander("Add tags to this unit" if is_threads else "Add tags to this proposition", expanded=False):
+        # ---------------- thread context ----------------
+        if is_threads:
+            parent, replies = _thread_neighbours(df, row)
+            with st.container(border=True):
+                st.markdown("**In this thread**")
+                if parent is not None:
+                    st.markdown("↑ in reply to: " + _unit_line(parent, subreddit_key, corpus_path))
+                else:
+                    st.caption("↑ this is the submission (thread root)")
+                if replies.empty:
+                    st.caption("↓ no direct replies")
+                else:
+                    st.markdown(f"↓ {len(replies)} direct repl{'y' if len(replies)==1 else 'ies'}:")
+                    for _, rr in replies.head(5).iterrows():
+                        st.markdown("&nbsp;&nbsp;&nbsp;" + _unit_line(rr, subreddit_key, corpus_path, 160))
+                    if len(replies) > 5:
+                        st.caption(f"… and {len(replies)-5} more")
+
+        tab_guided, tab_onto = st.tabs(["Guided — the system proposes, you accept", "Ontologist — you assert the relations"])
+
+        # ================= Guided =================
+        with tab_guided:
+            new_tags = st.text_input("New tag(s), comma-separated", key=f"tag_input_g_{base_key}",
+                                     placeholder="e.g. agentic AI, skeptical, counter-claim")
+            kind = _kind_select(f"kind_g_{base_key}")
+            raw_tag_labels = [t.strip() for t in str(new_tags or "").split(",") if t.strip()]
+            accepted: dict[str, list[tuple[str, str]]] = {}
+
+            if raw_tag_labels and onto is not None:
+                src_type = kb.T.node_type_for_kind(kind)
+                for raw_lab in raw_tag_labels:
+                    nid = kb.resolve(onto, raw_lab)
+                    if nid is not None and onto.nodes[nid].label.lower() != raw_lab.lower():
+                        st.info(f"'{raw_lab}' already exists as **{onto.nodes[nid].label}** — it will be attached to that concept.")
+                    bridge = suggest_tags_for_typed_label(raw_lab, model, user_tags_suggest_df, user_tag_labels, user_tag_emb,
+                                                          vocab_df, vocab_emb, top_k_user=3, top_k_controlled=4)
+                    anchors = [(r["tag_label"], r["score"], "controlled") for r in bridge["controlled"]] + \
+                              [(r["tag_label"], r["score"], "user") for r in bridge["user"]]
+                    gnn_preview = get_gnn_predictions_for_label(raw_lab, gnn_df, top_k=2)
+                    if gnn_preview is not None and not gnn_preview.empty:
+                        anchors += [(r["predicted_control_tag"], float(r["score"]), "gnn") for _, r in gnn_preview.iterrows()]
+                    props = kb.proposals(onto, raw_lab, src_type, anchors)
+                    st.markdown(f"**{raw_lab}** — proposed placements:")
+                    if not props:
+                        st.caption("no confident proposals; the tag will be created on its own (add relations later, or use the Ontologist tab).")
+                        continue
+                    opts = {f"{kb.USER_RELATIONS[p['relation']]} **{p['target_label']}**  ({p['score']:.2f}, {p['source']})": p for p in props}
+                    chosen = st.multiselect("Tick the ones that are true", list(opts.keys()), key=f"props_{base_key}_{raw_lab}")
+                    rel_alt = st.multiselect("…or accept these as *related to* instead",
+                                             [k for k in opts.keys() if k not in chosen], key=f"props_rel_{base_key}_{raw_lab}")
+                    accepted[raw_lab] = [(opts[c]["relation"], opts[c]["target_label"]) for c in chosen] + \
+                                        [("associated", opts[c]["target_label"]) for c in rel_alt]
+
+            if st.button("Add tag(s)", key=f"add_g_{base_key}"):
+                if not raw_tag_labels:
+                    st.warning("No non-empty tags given.")
+                else:
+                    legacy_parent = next((tgt for rels in accepted.values() for rel, tgt in rels if rel in ("is_a", "instance_of")), "")
+
+                    def _typed_guided():
+                        if onto is None:
+                            return
+                        for raw_lab in raw_tag_labels:
+                            nid, created, kmsgs = kb.create_tag(onto, who, raw_lab, kind)
+                            if created:
+                                st.info(f"'{raw_lab}' created as a new {onto.nodes[nid].node_type}" + (f" ({kind})" if kind else "") + ".")
+                            for m in kmsgs:
+                                st.info("✓ " + m)
+                            for rel, tgt in accepted.get(raw_lab, []):
+                                dec, kmsg = kb.assert_user(onto, who, raw_lab, rel, tgt,
+                                                           src_type=str(onto.nodes[nid].node_type), dst_type="class")
+                                (st.info if dec else st.warning)(kmsg)
+
+                    _finish_tagging(df, row, subreddit_key, corpus_path, model, vocab_df, vocab_emb,
+                                    raw_tag_labels, legacy_parent, _typed_guided)
+
+        # ================= Ontologist =================
+        with tab_onto:
+            new_tags_o = st.text_input("New tag(s), comma-separated", key=f"tag_input_o_{base_key}",
+                                       placeholder="e.g. attention head")
+            kind_o = _kind_select(f"kind_o_{base_key}")
+            c1, c2 = st.columns([1, 1])
+            with c1:
+                type_o = st.radio("The new tag is a…", ["class", "individual", "event"], horizontal=True,
+                                  index=["class", "individual", "event"].index(kb.T.node_type_for_kind(kind_o)),
+                                  key=f"newtag_type_{base_key}")
+            with c2:
+                rel_o = st.selectbox("…and it", list(kb.USER_RELATIONS.keys()),
+                                     format_func=lambda k: kb.USER_RELATIONS[k], key=f"rel_{base_key}")
+            target_o = st.text_input("this concept (a FAST heading, a task category, or a user tag; blank = none)",
+                                     key=f"parent_tag_input_{base_key}", placeholder="e.g. transformer")
+            st.caption("Repeat with another relation/target to give the tag several relations.")
+            raw_o = [t.strip() for t in str(new_tags_o or "").split(",") if t.strip()]
+
+            if st.button("Add tag(s)", key=f"add_o_{base_key}"):
+                if not raw_o:
+                    st.warning("No non-empty tags given.")
+                else:
+                    legacy_parent = target_o.strip() if target_o and rel_o in ("is_a", "instance_of", "part_of", "aspect_of") else ""
+
+                    def _typed_onto():
+                        if onto is None:
+                            return
+                        for raw_lab in raw_o:
+                            if kind_o:
+                                nid, created, kmsgs = kb.create_tag(onto, who, raw_lab, kind_o)
+                                for m in kmsgs:
+                                    st.info("✓ " + m)
+                            else:
+                                nid = kb._ensure_node(onto, raw_lab, type_o, who)
+                            if target_o and target_o.strip():
+                                dec, kmsg = kb.assert_user(onto, who, raw_lab, rel_o, target_o.strip(),
+                                                           src_type=str(onto.nodes[nid].node_type), dst_type="class")
+                                (st.info if dec else st.warning)(kmsg)
+                            else:
+                                st.info(f"'{raw_lab}' is a {onto.nodes[nid].node_type} node; no relation asserted.")
+
+                    _finish_tagging(df, row, subreddit_key, corpus_path, model, vocab_df, vocab_emb,
+                                    raw_o, legacy_parent, _typed_onto)
+
+
 def tab_semantic_search(
     df: pd.DataFrame,
     model,
@@ -1782,6 +1981,20 @@ def tab_semantic_search(
             else:
                 row_ids = matched_assign["row_id"].unique().tolist()
                 df_tag = df[df["row_id"].isin(row_ids)].copy()
+                if _is_thread_corpus(df) and "parent_id" in df.columns:
+                    cc1, cc2 = st.columns(2)
+                    with_parents = cc1.checkbox("also show the units these reply to", key=f"tag_parents_{subreddit_key}")
+                    with_replies = cc2.checkbox("also show direct replies to them", key=f"tag_replies_{subreddit_key}")
+                    ids = df_tag["comment_id"].where(df_tag["type"] == "comment", df_tag["thread_id"])
+                    extra = []
+                    if with_parents:
+                        pids = set(df_tag["parent_id"].dropna())
+                        extra.append(df[df["comment_id"].isin(pids) | (df["thread_id"].isin(pids) & (df["type"] == "submission"))])
+                    if with_replies:
+                        extra.append(df[df["parent_id"].isin(set(ids.dropna()))])
+                    if extra:
+                        df_tag = pd.concat([df_tag] + extra).drop_duplicates("row_id")
+                        df_tag = df_tag.sort_values(["thread_id", "created_dt"]) if "created_dt" in df_tag.columns else df_tag
                 st.write(
                     f"Found **{len(df_tag):,}** documents with effective tags: "
                     + ", ".join(sorted(effective_tags))
@@ -1789,6 +2002,10 @@ def tab_semantic_search(
                 for _, r in df_tag.head(50).iterrows():
                     st.markdown("---")
                     hdr = f"`row_id={int(r['row_id'])}` · `{r.get('author','[unknown]')}`"
+                    if _is_thread_corpus(df):
+                        hdr += " · 📄 submission" if r.get("type") == "submission" else f" · 💬 depth {int(r.get('depth', 0))}"
+                        own = get_tags_for_doc(subreddit_key, corpus_path, int(r["row_id"]))
+                        hdr += f" · tags: {', '.join(own)}" if own else " · _(context, untagged)_"
                     if "created_dt" in r and not pd.isna(r["created_dt"]):
                         hdr += f" · `{r['created_dt']}`"
                     st.markdown(hdr)
@@ -2182,139 +2399,8 @@ def tab_semantic_search(
 
         base_key = f"{subreddit_key}_{int(row['row_id'])}"
 
-        with st.expander("Add tags to this unit" if _is_thread_corpus(df) else "Add tags to this proposition", expanded=False):
-            tag_input_key = f"tag_input_{base_key}"
-            parent_input_key = f"parent_tag_input_{base_key}"
-
-            new_tags = st.text_input(
-                "New tag(s), comma-separated",
-                key=tag_input_key,
-                placeholder="e.g. alignment, agency, epistemology",
-            )
-            c1, c2 = st.columns([1, 1])
-            with c1:
-                new_tag_type = st.radio(
-                    "The new tag is a…", ["class", "individual", "event"], horizontal=True,
-                    key=f"newtag_type_{base_key}",
-                    help="class = a kind (agentic AI, transformers) · individual = one specific thing (GPT-4, Sam Altman) · event = one happening",
-                )
-            with c2:
-                relation_choice = st.selectbox(
-                    "…and it", list(kb.USER_RELATIONS.keys()),
-                    format_func=lambda k: kb.USER_RELATIONS[k], key=f"rel_{base_key}",
-                )
-            parent_tag = st.text_input(
-                "this existing or new concept (optional; a FAST heading or a user tag)",
-                key=parent_input_key,
-                placeholder="e.g. Intelligent agents",
-            )
-
-            if new_tags and new_tags.strip():
-                raw_preview = [t.strip() for t in new_tags.split(",") if t.strip()]
-                for raw_lab in raw_preview:
-                    bridge = suggest_tags_for_typed_label(
-                        raw_lab,
-                        model,
-                        user_tags_suggest_df,
-                        user_tag_labels,
-                        user_tag_emb,
-                        vocab_df,
-                        vocab_emb,
-                        top_k_user=3,
-                        top_k_controlled=3,
-                    )
-
-                    if bridge["user"]:
-                        st.caption(
-                            f"Related user tags for '{raw_lab}': " +
-                            "; ".join(f"{r['tag_label']} ({r['score']:.2f})" for r in bridge["user"])
-                        )
-
-                    if bridge["controlled"]:
-                        st.caption(
-                            f"Controlled anchors for '{raw_lab}': " +
-                            "; ".join(f"{r['tag_label']} ({r['score']:.2f})" for r in bridge["controlled"])
-                        )
-
-                    gnn_preview = get_gnn_predictions_for_label(raw_lab, gnn_df, top_k=3)
-                    if not gnn_preview.empty:
-                        st.caption(
-                            f"GNN anchor candidates for '{raw_lab}': " +
-                            "; ".join(
-                                f"{r['predicted_control_tag']} ({r['score']:.2f})"
-                                for _, r in gnn_preview.iterrows()
-                            )
-                        )
-
-            if st.button("Add tag(s)", key=f"add_tags_btn_{base_key}"):
-                raw_tag_labels = [t.strip() for t in str(new_tags).split(",") if t.strip()]
-                if not raw_tag_labels:
-                    st.warning("No non-empty tags given.")
-                else:
-                    ok, msg = add_tags_to_doc(
-                        subreddit_key,
-                        corpus_path,
-                        row,
-                        ", ".join(raw_tag_labels),
-                        parent_tag,
-                    )
-
-                    if ok:
-                        st.success(msg)
-
-                        # Typed assertion into the ontology, through the checker.
-                        # Without a target the tag still becomes a node (class by default).
-                        if config.ONTOLOGY_NODES_PATH.exists():
-                            try:
-                                onto = load_kb()
-                                who = st.session_state.get("user_id", "anonymous")
-                                for raw_lab in raw_tag_labels:
-                                    if parent_tag and parent_tag.strip():
-                                        dec, kmsg = kb.assert_user(
-                                            onto, who, raw_lab, relation_choice, parent_tag.strip(),
-                                            src_type=new_tag_type, dst_type="class",
-                                        )
-                                        (st.info if dec else st.warning)(kmsg)
-                                    else:
-                                        nid = kb.resolve(onto, raw_lab)
-                                        if nid is None:
-                                            kb._ensure_node(onto, raw_lab, new_tag_type, who)
-                                            st.info(f"'{raw_lab}' added as a new {new_tag_type}; no relation asserted yet.")
-                                        else:
-                                            st.info(f"'{raw_lab}' resolves to existing concept **{onto.nodes[nid].label}**.")
-                            except Exception as e:
-                                st.warning(f"Typed ontology not updated: {e}")
-
-                        if vocab_df is not None and vocab_emb is not None:
-                            canon_rows = []
-                            _, canon_details, canon_msg = canonicalize_input_labels_detailed(
-                                ", ".join(raw_tag_labels),
-                                vocab_df,
-                                vocab_emb,
-                                model,
-                                sim_threshold=0.7,
-                            )
-
-                            for d in canon_details:
-                                canon_rows.append(
-                                    {
-                                        "original_label": d["original_label"],
-                                        "canonical_label": d["canonical_label"],
-                                        "similarity": d["similarity"],
-                                        "subreddit_key": subreddit_key,
-                                        "corpus_path": corpus_path,
-                                        "row_id": int(row["row_id"]),
-                                        "timestamp": pd.Timestamp.utcnow().isoformat(),
-                                    }
-                                )
-
-                            if canon_rows:
-                                append_canonicalization_events(canon_rows)
-
-                            if canon_msg:
-                                st.caption("Anchor suggestions logged: " + canon_msg)
-                    else:
-                        st.warning(msg)
+        render_tag_entry(df, row, base_key, subreddit_key, corpus_path, model,
+                         user_tags_suggest_df, user_tag_labels, user_tag_emb, vocab_df, vocab_emb, gnn_df)
 
         if vocab_df is not None and vocab_emb is not None and not vocab_df.empty:
             with st.expander("Suggested controlled tags (anchors)", expanded=False):
@@ -2857,6 +2943,9 @@ def main():
     st.caption("Structure without vocabulary homogenization - semantic + graph-mediated tagging over filtered Reddit corpora.")
 
     with st.sidebar:
+        with st.expander("📖 Guide — how to tag, what the relations mean", expanded=False):
+            st.markdown(GUIDE_MD)
+
         st.markdown("### Who is tagging")
         st.session_state["user_id"] = st.text_input(
             "Your name (recorded as provenance on every tag and relation)",

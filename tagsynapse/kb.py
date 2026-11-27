@@ -19,8 +19,11 @@ import pandas as pd
 
 from . import config
 from . import relations as R
+from . import task_ontology as T
 from .ontology import Ontology, SHARED, Decision, overlay
 from .relations import NodeType
+
+NODE_COLS = ["timestamp", "user", "node_id", "label", "node_type", "kind"]
 
 ASSERTION_COLS = ["timestamp", "user", "src_label", "relation", "dst_label", "src_type", "dst_type",
                   "src_id", "dst_id", "accepted", "promoted", "violations"]
@@ -72,8 +75,28 @@ def load_ontology(nodes_path: Path | None = None, edges_path: Path | None = None
     edges_path = edges_path or config.ONTOLOGY_EDGES_PATH
     if Path(nodes_path).exists() and Path(edges_path).exists():
         onto.load_trusted(pd.read_csv(nodes_path), pd.read_csv(edges_path))
+    T.ensure_task_roots(onto)
+    replay_nodes(onto, config.USER_NODES_PATH if assertions_path is None else Path(assertions_path).with_name("user_nodes.csv"))
     replay_assertions(onto, assertions_path or config.USER_ASSERTIONS_PATH)
     return onto
+
+
+def replay_nodes(onto: Ontology, path: Path) -> int:
+    """Re-create user nodes with their type and kind (nodes that never got a
+    relation would otherwise be lost on restart)."""
+    if not Path(path).exists():
+        return 0
+    df = pd.read_csv(path)
+    n = 0
+    for r in df.itertuples(index=False):
+        kind = None if pd.isna(r.kind) else str(r.kind)
+        if str(r.node_id) in onto.nodes:
+            if kind:
+                onto.nodes[str(r.node_id)].kind = kind
+            continue
+        onto.add_node(str(r.node_id), str(r.label), str(r.node_type), provenance=f"user:{r.user}", kind=kind)
+        n += 1
+    return n
 
 
 def replay_assertions(onto: Ontology, path: Path) -> int:
@@ -116,15 +139,76 @@ def resolve(onto: Ontology, label: str) -> str | None:
     return onto._label_index.get(key)
 
 
-def _ensure_node(onto: Ontology, label: str, node_type: str, user: str) -> str:
+def _log_node(onto: Ontology, nid: str, user: str, path: Path | None = None) -> None:
+    path = path or config.USER_NODES_PATH
+    n = onto.nodes[nid]
+    row = {"timestamp": datetime.now(timezone.utc).isoformat(), "user": user, "node_id": nid,
+           "label": n.label, "node_type": str(n.node_type), "kind": n.kind}
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame([row], columns=NODE_COLS).to_csv(path, mode="a", header=not Path(path).exists(), index=False)
+
+
+def _ensure_node(onto: Ontology, label: str, node_type: str, user: str, kind: str | None = None,
+                 *, log: bool = True) -> str:
     nid = resolve(onto, label)
     if nid:
+        if kind and not onto.nodes[nid].kind and nid.startswith("user:"):
+            onto.nodes[nid].kind = kind
+            if log:
+                _log_node(onto, nid, user)
         return nid
     nid = slug(label)
-    onto.add_node(nid, label.strip(), NodeType(node_type), provenance=f"user:{user}")
+    onto.add_node(nid, label.strip(), NodeType(node_type), provenance=f"user:{user}", kind=kind)
     onto._label_index[label.strip().lower()] = nid
     onto._label_index_n[nid] = None
+    if log:
+        _log_node(onto, nid, user)
     return nid
+
+
+def create_tag(onto: Ontology, user: str, label: str, kind: str | None = None) -> tuple[str, bool, list[str]]:
+    """Create (or resolve) a tag node of the given task kind, with the kind's
+    automatic structural edge (stance -> is_a Stance, event -> instance_of
+    Event...). Returns (node_id, created, messages)."""
+    existed = resolve(onto, label) is not None
+    nid = _ensure_node(onto, label, T.node_type_for_kind(kind), user, kind)
+    msgs = []
+    auto = T.relation_for_kind(kind)
+    if auto and not onto.has_edge(nid, auto[0], auto[1]):
+        dec = onto.assert_edge(nid, auto[0], auto[1], layer=SHARED, provenance=f"user:{user}", confidence=1.0)
+        if dec:
+            msgs.append(f"{onto.nodes[nid].label} {USER_RELATIONS[auto[0]]} {onto.nodes[auto[1]].label}")
+        else:
+            msgs.append(f"could not file under {onto.nodes[auto[1]].label}: {explain(dec.violations)}")
+    return nid, not existed, msgs
+
+
+def default_relation(src_type: str, dst_type: str) -> str:
+    """The relation the Guided mode pre-fills for a proposal."""
+    if src_type == "individual" and dst_type == "class":
+        return "instance_of"
+    if src_type == "event" and dst_type == "class":
+        return "instance_of"
+    if src_type == "class" and dst_type == "class":
+        return "is_a"
+    return "associated"
+
+
+def proposals(onto: Ontology, label: str, src_type: str, anchors: list[tuple[str, float, str]]) -> list[dict]:
+    """Turn semantic anchors (label, score, source) into typed proposals the
+    user can accept with one click. Anchors that resolve to the tag itself
+    are dropped; each gets a default relation from the two node types."""
+    out, seen = [], set()
+    self_id = resolve(onto, label)
+    for lab, score, source in anchors:
+        nid = resolve(onto, lab)
+        if nid is None or nid == self_id or nid in seen:
+            continue
+        seen.add(nid)
+        dst_type = str(onto.nodes[nid].node_type)
+        out.append({"target_label": onto.nodes[nid].label, "target_id": nid, "target_type": dst_type,
+                    "relation": default_relation(src_type, dst_type), "score": float(score), "source": source})
+    return sorted(out, key=lambda d: -d["score"])
 
 
 def assert_user(onto: Ontology, user: str, src_label: str, relation: str, dst_label: str,

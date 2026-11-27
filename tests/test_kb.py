@@ -1,7 +1,15 @@
 import pandas as pd
+import pytest
 
 from tagsynapse import kb
+from tagsynapse import config as _config
 from tagsynapse.fast_import import import_fast
+
+
+@pytest.fixture(autouse=True)
+def _isolate_logs(tmp_path, monkeypatch):
+    monkeypatch.setattr(_config, "USER_NODES_PATH", tmp_path / "user_nodes.csv")
+    monkeypatch.setattr(_config, "USER_ASSERTIONS_PATH", tmp_path / "a.csv")
 
 
 def _onto(tmp_path):
@@ -59,3 +67,32 @@ def test_replay_restores_user_assertions(tmp_path):
     assert "f2" in o2.closure("user:agentic_ai", "is_a")
     ex = kb.edges_for_expansion(o2, "a")
     assert ((ex.src_label == "agentic AI") & (ex.relation == "is_a")).any()
+
+
+def test_task_roots_seeded_and_create_tag_files_under_kind(tmp_path):
+    o = _onto(tmp_path)
+    assert "task:discursive_role" in o.nodes and "task:discursive_role:counter_claim" in o.nodes
+    assert "task:discursive_role" in o.closure("task:discursive_role:counter_claim", "is_a")
+    nid, created, msgs = kb.create_tag(o, "a", "skeptical", "stance")
+    assert created and o.nodes[nid].kind == "stance" and "task:stance" in o.closure(nid, "is_a")
+    nid2, created2, _ = kb.create_tag(o, "a", "GPT-4 release", "event")
+    assert str(o.nodes[nid2].node_type) == "event" and "task:event" in o.closure(nid2, "instance_of")
+    nid3, _, msgs3 = kb.create_tag(o, "a", "OpenAI", "actor")
+    assert str(o.nodes[nid3].node_type) == "individual" and msgs3 == []
+
+
+def test_proposals_default_relation_by_types(tmp_path):
+    o = _onto(tmp_path)
+    kb.create_tag(o, "a", "GPT-4", "actor")
+    props = kb.proposals(o, "agentic AI", "class", [("Intelligent agents", 0.61, "controlled"), ("GPT-4", 0.4, "user"), ("nope", 0.9, "x")])
+    assert [p["relation"] for p in props] == ["is_a", "associated"]
+    props_ind = kb.proposals(o, "Claude 3", "individual", [("Neural networks", 0.5, "controlled")])
+    assert props_ind[0]["relation"] == "instance_of"
+
+
+def test_user_nodes_survive_reload(tmp_path):
+    o = _onto(tmp_path)
+    kb.create_tag(o, "a", "hype-critical", "stance")
+    o2 = kb.load_ontology(tmp_path / "n.csv", tmp_path / "e.csv", tmp_path / "a.csv")
+    nid = kb.resolve(o2, "hype-critical")
+    assert nid and o2.nodes[nid].kind == "stance"

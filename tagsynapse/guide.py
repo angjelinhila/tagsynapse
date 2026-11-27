@@ -1,0 +1,52 @@
+"""The in-app guide (sidebar). Plain language, for researchers."""
+
+GUIDE_MD = """
+#### How to tag
+
+Open a result and expand **Add tags**. Type one or more tags — your own words, comma-separated. That alone creates the tag and attaches it to the unit. Everything else is optional, and there are two ways to do it:
+
+**Guided.** The system looks at what you typed, tells you if it already exists under another label, and proposes where it fits — a few existing concepts with a suggested relation and a confidence. Tick the ones that are true, skip the rest. One tag can take several relations (*deep learning* is a kind of *machine learning* **and** related to *neural networks*). Every accept and skip is recorded; that is how the system learns what you mean.
+
+**Ontologist.** You take the helm: choose the tag's type, the relation, and the target yourself. Use this when the proposals miss, or when you want to say something the system would not guess — *attention head* is **part of** *transformer*; *Sam Altman* is a **member of** *OpenAI*. Repeat for as many relations as the tag deserves.
+
+Either way, every relation goes through a consistency check before it lands. If it is refused you get a reason in plain words (for example, "this would create a loop in the hierarchy"). A refusal is not an error — it is the ontology telling you something.
+
+#### What the relations mean
+
+- **is a kind of** — a subclass. *Agentic AI* is a kind of *intelligent agents*. Everything true of the broader kind is inherited by the narrower one.
+- **is an instance of** — one specific thing belonging to a kind. *GPT-4* is an instance of *large language models*. Instances cannot have kinds beneath them.
+- **is part of** — a component. *Attention head* is part of *transformer*. A part is **not** a kind of the whole and inherits nothing from it.
+- **is an aspect of** — a facet of a topic. *AI ethics* is an aspect of *artificial intelligence*.
+- **is a member of** — a person or thing belonging to a group or organisation. *Sam Altman* is a member of *OpenAI*.
+- **is related to** — associated, with no claim about hierarchy. Use this when two concepts belong together but neither is a kind or part of the other.
+- **means the same as** — the same concept under another label (*ML* / *machine learning*). Use this only for genuine synonyms and spelling variants, never for near neighbours.
+
+#### Types
+
+A tag is a **class** (a kind — there can be many of them: *transformers*, *skeptical*), an **individual** (one specific thing: *GPT-4*, *OpenAI*), or an **event** (one happening: *the OpenAI board crisis*). The test: can there be *a kind of* this? If yes, class. If not, individual or event.
+
+#### Thread context
+
+In the threads corpus a unit is a submission or a comment inside a reply tree, and who replied to whom is part of the meaning. The **In this thread** panel shows the unit's parent and its direct replies, with their tags, so a *counter-claim* can be read against the *claim* it answers. In **Browse by tags** you can also pull in the parents or replies of matched units.
+
+#### Monitoring
+
+The **Ontology** tab shows the global user tag graph: your tags, the task categories they hang under, the FAST concepts they attach to, and every typed relation — coloured by kind and provenance, with the unclassified FAST links in grey. Watch it as you tag: structure should appear where you put it and nowhere else.
+
+#### What you gain
+
+Your tags stay in your words. The graph does the integrating: a search on *intelligent agents* reaches posts you tagged *agentic AI*; a search on *stance: skeptical* reaches every unit coded with any skeptical stance you later refine. The vocabulary grows with the corpus instead of being fixed in advance, and the relations you confirm teach the system to propose better ones.
+
+#### Kinds of tag
+
+| Kind | Asks | Example | Type |
+|---|---|---|---|
+| **Topic** | what is this about? | agentic AI, alignment | class, anchored to FAST |
+| **Actor** | who or what is implicated? | OpenAI, GPT-4, Hinton | individual |
+| **Stance** | how does the speaker lean? | optimistic, skeptical | class under *Stance* |
+| **Frame** | through what lens? | existential risk, labour | class under *Frame* |
+| **Discursive role** | what move is this? | claim, counter-claim, anecdote | class under *Discursive role* |
+| **Event** | anchored to what happening? | GPT-4 release | event under *Event* |
+
+Topic and Actor are things in the world and connect to FAST. Stance, Frame and Discursive role are **task-relative** — they belong to the coding task, not to the world — and live under their own roots so they never get confused with topics.
+"""

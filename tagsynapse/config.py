@@ -119,6 +119,7 @@ TAG_CANON_LOG_PATH = TAG_DATA_DIR / "tag_canonicalization_events.csv"
 ONTOLOGY_NODES_PATH = TAG_DATA_DIR / "ontology_nodes.csv"
 ONTOLOGY_EDGES_PATH = TAG_DATA_DIR / "ontology_edges.csv"
 USER_ASSERTIONS_PATH = TAG_DATA_DIR / "user_assertions.csv"
+USER_NODES_PATH = TAG_DATA_DIR / "user_nodes.csv"          # user-created nodes: type + task kind
 # How many independent users must assert a triple before it enters the shared
 # graph (docs/ONTOLOGY.md §8). 1 = every accepted assertion is shared at once;
 # raise to 2+ to turn on per-user overlays once there are several taggers.

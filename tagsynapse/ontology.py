@@ -43,6 +43,7 @@ class Node:
     facet: str | None = None             # FAST facet when imported from FAST
     alt_labels: set[str] = field(default_factory=set)
     provenance: str = "system"
+    kind: str | None = None              # task-relative kind: topic / actor / stance / frame / discursive_role / event
 
     def __post_init__(self):
         self.node_type = NodeType(self.node_type)
@@ -81,12 +82,14 @@ class Ontology:
 
     # ------------------------------------------------------------------ nodes
     def add_node(self, id: str, label: str, node_type: NodeType | str, *, facet: str | None = None,
-                 alt_labels=(), provenance: str = "system") -> Node:
+                 alt_labels=(), provenance: str = "system", kind: str | None = None) -> Node:
         if id in self.nodes:
             n = self.nodes[id]
             n.alt_labels.update(alt_labels)
+            if kind and not n.kind:
+                n.kind = kind
             return n
-        n = Node(id, label, NodeType(node_type), facet=facet, alt_labels=set(alt_labels), provenance=provenance)
+        n = Node(id, label, NodeType(node_type), facet=facet, alt_labels=set(alt_labels), provenance=provenance, kind=kind)
         self.nodes[id] = n
         return n
 
@@ -295,8 +298,10 @@ class Ontology:
         for r in nodes_df.itertuples(index=False):
             alts = [a for a in str(getattr(r, "alt_labels", "") or "").split("|") if a and a != "nan"]
             facet = getattr(r, "facet", None)
+            kind = getattr(r, "kind", None)
             self.add_node(str(r.node_id), str(r.label), r.node_type, facet=None if facet != facet else facet,
-                          alt_labels=alts, provenance=str(getattr(r, "provenance", "system")))
+                          alt_labels=alts, provenance=str(getattr(r, "provenance", "system")),
+                          kind=None if kind is None or kind != kind or not kind else str(kind))
         for r in edges_df.itertuples(index=False):
             w = getattr(r, "weight", None)
             e = Edge(str(r.src_id), str(r.relation), str(r.dst_id), str(getattr(r, "layer", SHARED)),
@@ -320,5 +325,5 @@ class Ontology:
         import pandas as pd
         return pd.DataFrame([{
             "node_id": n.id, "label": n.label, "node_type": str(n.node_type), "facet": n.facet,
-            "alt_labels": "|".join(sorted(n.alt_labels)), "provenance": n.provenance,
+            "alt_labels": "|".join(sorted(n.alt_labels)), "provenance": n.provenance, "kind": n.kind,
         } for n in self.nodes.values()])
