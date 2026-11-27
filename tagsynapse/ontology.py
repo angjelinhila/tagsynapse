@@ -287,6 +287,25 @@ class Ontology:
         conf = max((e.confidence for e in sup), default=1.0)
         return self.assert_edge(src, rel, dst, layer=SHARED, provenance=provenance, confidence=conf)
 
+    # ---------------------------------------------------------------- import
+    def load_trusted(self, nodes_df, edges_df) -> None:
+        """Bulk-load an already-validated graph (the CSVs the importer wrote)
+        without re-running the checker on every edge. Anything asserted after
+        this goes through assert_edge as usual."""
+        for r in nodes_df.itertuples(index=False):
+            alts = [a for a in str(getattr(r, "alt_labels", "") or "").split("|") if a and a != "nan"]
+            facet = getattr(r, "facet", None)
+            self.add_node(str(r.node_id), str(r.label), r.node_type, facet=None if facet != facet else facet,
+                          alt_labels=alts, provenance=str(getattr(r, "provenance", "system")))
+        for r in edges_df.itertuples(index=False):
+            w = getattr(r, "weight", None)
+            e = Edge(str(r.src_id), str(r.relation), str(r.dst_id), str(getattr(r, "layer", SHARED)),
+                     str(getattr(r, "provenance", "system")), float(getattr(r, "confidence", 1.0)),
+                     None if w is None or w != w else float(w))
+            if e.rel in R.RELATIONS and e.src in self.nodes and e.dst in self.nodes:
+                self.edges[e.key] = e
+                self._index(e)
+
     # ---------------------------------------------------------------- export
     def edges_df(self):
         import pandas as pd

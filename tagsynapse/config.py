@@ -115,6 +115,15 @@ USER_TAGS_PATH = TAG_DATA_DIR / "user_tags.csv"
 TAG_ASSIGN_PATH = TAG_DATA_DIR / "user_tag_assignments.csv"
 TAG_CANON_LOG_PATH = TAG_DATA_DIR / "tag_canonicalization_events.csv"
 
+# Typed ontology (tagging/import_fast_ontology.py) + user assertions (the app)
+ONTOLOGY_NODES_PATH = TAG_DATA_DIR / "ontology_nodes.csv"
+ONTOLOGY_EDGES_PATH = TAG_DATA_DIR / "ontology_edges.csv"
+USER_ASSERTIONS_PATH = TAG_DATA_DIR / "user_assertions.csv"
+# How many independent users must assert a triple before it enters the shared
+# graph (docs/ONTOLOGY.md §8). 1 = every accepted assertion is shared at once;
+# raise to 2+ to turn on per-user overlays once there are several taggers.
+PROMOTE_MIN_USERS = int(os.getenv("TAGSYNAPSE_PROMOTE_MIN_USERS", "1"))
+
 # Usage-enriched graph (tagging/build_usage_enriched_tag_kg.py + the app)
 TAG_COOCCUR_PATH = TAG_DATA_DIR / "tag_cooccurrence_edges.csv"
 USED_NODES_PATH = TAG_DATA_DIR / "used_tag_nodes.csv"

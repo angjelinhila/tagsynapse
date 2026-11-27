@@ -33,7 +33,9 @@ from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 
 from tagsynapse import config, store
-from tagsynapse.relations import relation_bucket as _relation_bucket
+from tagsynapse import kb
+from tagsynapse.relations import relation_bucket as _relation_bucket, RELATIONS as _RELATIONS
+R_INVERSE = {n: sp.inverse for n, sp in _RELATIONS.items() if sp.inverse}
 from tagsynapse.text import STOPWORDS, normalize_rows as _normalize_matrix, tokenize as tokenize_query
 
 # ============================================================
@@ -188,6 +190,13 @@ def add_tags_to_doc(
 # ============================================================
 
 @st.cache_resource
+def load_kb():
+    """The typed ontology (FAST import + replayed user assertions). Cached for
+    the process; assert_user mutates it in place and appends to the log."""
+    return kb.load_ontology()
+
+
+@st.cache_resource
 def load_controlled_vocab_and_kg():
     if not TAG_VOCAB_PATH.exists() or not TAG_VOCAB_EMB_PATH.exists():
         return None, None, None
@@ -340,6 +349,17 @@ def load_controlled_vocab_and_kg():
             kg_edges_df = out[["src_label", "dst_label", "relation", "weight"]]
         except Exception:
             kg_edges_df = None
+
+    # Prefer the typed ontology when it has been built: typed relations with
+    # confidence, plus whatever users have asserted. Falls back to the legacy
+    # edge files above when tagging/import_fast_ontology.py has not been run.
+    if config.ONTOLOGY_EDGES_PATH.exists():
+        try:
+            typed = kb.edges_for_expansion(load_kb())
+            if not typed.empty:
+                kg_edges_df = typed[["src_label", "dst_label", "relation", "weight"]]
+        except Exception:
+            pass
 
     return vocab_df, vocab_emb, kg_edges_df
 
@@ -640,10 +660,17 @@ def expand_tags_via_kg(selected_tags: list[str], kg_edges_df: pd.DataFrame, allo
 
         for _, row in tmp.iterrows():
             neigh = row["dst_label"] if row["src_label"] == tag else row["src_label"]
-            bucket = _relation_bucket(row.get("relation", "related"))
+            rel = str(row.get("relation", "related"))
+            bucket = _relation_bucket(rel)
             if bucket in allowed_buckets:
                 expanded.add(neigh)
-                mapping[tag].append(f"{neigh} [{bucket}]")
+                # direction matters for typed relations: show it from the selected tag's side
+                shown = rel if row["src_label"] == tag else (R_INVERSE.get(rel) or rel)
+                try:
+                    shown += f" {float(row.get('weight', 1.0)):.2f}"
+                except Exception:
+                    pass
+                mapping[tag].append(f"{neigh} [{shown}]")
 
     return expanded, dict(mapping)
 
@@ -1730,7 +1757,13 @@ def tab_semantic_search(
             kg_map = {}
 
             if expand_with_kg and kg_edges_df is not None and not kg_edges_df.empty:
-                effective_tags, kg_map = expand_tags_via_kg(selected_tags, kg_edges_df, allowed_buckets)
+                live_edges = kg_edges_df
+                if config.ONTOLOGY_EDGES_PATH.exists():
+                    try:  # live typed graph incl. this user's own assertions, no cache to invalidate
+                        live_edges = kb.edges_for_expansion(load_kb(), st.session_state.get("user_id"))
+                    except Exception:
+                        pass
+                effective_tags, kg_map = expand_tags_via_kg(selected_tags, live_edges, allowed_buckets)
 
             if kg_map:
                 st.caption(
@@ -2158,10 +2191,22 @@ def tab_semantic_search(
                 key=tag_input_key,
                 placeholder="e.g. alignment, agency, epistemology",
             )
+            c1, c2 = st.columns([1, 1])
+            with c1:
+                new_tag_type = st.radio(
+                    "The new tag is a…", ["class", "individual", "event"], horizontal=True,
+                    key=f"newtag_type_{base_key}",
+                    help="class = a kind (agentic AI, transformers) · individual = one specific thing (GPT-4, Sam Altman) · event = one happening",
+                )
+            with c2:
+                relation_choice = st.selectbox(
+                    "…and it", list(kb.USER_RELATIONS.keys()),
+                    format_func=lambda k: kb.USER_RELATIONS[k], key=f"rel_{base_key}",
+                )
             parent_tag = st.text_input(
-                "Parent tag (optional, for hierarchy)",
+                "this existing or new concept (optional; a FAST heading or a user tag)",
                 key=parent_input_key,
-                placeholder="e.g. AI ethics",
+                placeholder="e.g. Intelligent agents",
             )
 
             if new_tags and new_tags.strip():
@@ -2216,6 +2261,29 @@ def tab_semantic_search(
 
                     if ok:
                         st.success(msg)
+
+                        # Typed assertion into the ontology, through the checker.
+                        # Without a target the tag still becomes a node (class by default).
+                        if config.ONTOLOGY_NODES_PATH.exists():
+                            try:
+                                onto = load_kb()
+                                who = st.session_state.get("user_id", "anonymous")
+                                for raw_lab in raw_tag_labels:
+                                    if parent_tag and parent_tag.strip():
+                                        dec, kmsg = kb.assert_user(
+                                            onto, who, raw_lab, relation_choice, parent_tag.strip(),
+                                            src_type=new_tag_type, dst_type="class",
+                                        )
+                                        (st.info if dec else st.warning)(kmsg)
+                                    else:
+                                        nid = kb.resolve(onto, raw_lab)
+                                        if nid is None:
+                                            kb._ensure_node(onto, raw_lab, new_tag_type, who)
+                                            st.info(f"'{raw_lab}' added as a new {new_tag_type}; no relation asserted yet.")
+                                        else:
+                                            st.info(f"'{raw_lab}' resolves to existing concept **{onto.nodes[nid].label}**.")
+                            except Exception as e:
+                                st.warning(f"Typed ontology not updated: {e}")
 
                         if vocab_df is not None and vocab_emb is not None:
                             canon_rows = []
@@ -2789,6 +2857,12 @@ def main():
     st.caption("Structure without vocabulary homogenization - semantic + graph-mediated tagging over filtered Reddit corpora.")
 
     with st.sidebar:
+        st.markdown("### Who is tagging")
+        st.session_state["user_id"] = st.text_input(
+            "Your name (recorded as provenance on every tag and relation)",
+            value=st.session_state.get("user_id", ""), placeholder="e.g. angjelin",
+        ).strip() or "anonymous"
+
         st.markdown("### Corpus selection")
 
         sub_keys = list(SUBREDDIT_CONFIG.keys())
