@@ -145,3 +145,59 @@ def reply_pairs(table: pd.DataFrame, corpus_df: pd.DataFrame, tags_parent: set[s
             rows.append({"parent_row_id": int(prow), "child_row_id": int(child.row_id),
                          "parent_tags": ", ".join(sorted(pt)), "child_tags": ", ".join(sorted(ct)), "thread_id": child.thread_id})
     return pd.DataFrame(rows, columns=["parent_row_id", "child_row_id", "parent_tags", "child_tags", "thread_id"])
+
+
+def _alpha_nominal(units: list[list[str]]) -> float | None:
+    """Krippendorff's alpha, nominal, for a list of units each with >= 2 coder values."""
+    from collections import Counter
+    units = [u for u in units if len(u) >= 2]
+    if not units:
+        return None
+    n_total = sum(len(u) for u in units)
+    counts = Counter(v for u in units for v in u)
+    if len(counts) < 2:
+        return 1.0
+    Do = 0.0
+    for u in units:
+        m = len(u); c = Counter(u)
+        disagree = m * m - sum(k * k for k in c.values())
+        Do += disagree / (m - 1)
+    Do /= n_total
+    De = (n_total * n_total - sum(k * k for k in counts.values())) / (n_total - 1) / n_total
+    return 1.0 - Do / De if De > 0 else None
+
+
+def agreement(table: pd.DataFrame, kind_exclusive: dict[str, bool]) -> pd.DataFrame:
+    """Inter-coder agreement per kind over units coded by >= 2 coders.
+    Exclusive kinds: Krippendorff's alpha (nominal) over the one tag each coder
+    chose. Non-exclusive kinds: mean pairwise Jaccard over coders' tag sets.
+    Returns rows: kind, measure, value, n_units, n_coders."""
+    rows = []
+    if table.empty or "kind" not in table.columns:
+        return pd.DataFrame(columns=["kind", "measure", "value", "n_units", "n_coders"])
+    for kind, grp in table.dropna(subset=["kind"]).groupby("kind"):
+        per_unit = grp.groupby(["row_id", "user"])["tag_label"].agg(lambda s: set(s))
+        units = {}
+        for (rid, user), tags in per_unit.items():
+            units.setdefault(rid, {})[user] = tags
+        multi = {rid: cs for rid, cs in units.items() if len(cs) >= 2}
+        if not multi:
+            rows.append({"kind": kind, "measure": "alpha" if kind_exclusive.get(kind) else "jaccard", "value": None,
+                         "n_units": 0, "n_coders": int(grp["user"].nunique())})
+            continue
+        if kind_exclusive.get(kind):
+            vals = [[sorted(t)[0] for t in cs.values() if t] for cs in multi.values()]
+            a = _alpha_nominal(vals)
+            rows.append({"kind": kind, "measure": "alpha", "value": None if a is None else round(a, 3),
+                         "n_units": len(multi), "n_coders": int(grp["user"].nunique())})
+        else:
+            js = []
+            for cs in multi.values():
+                sets = list(cs.values())
+                for i in range(len(sets)):
+                    for j in range(i + 1, len(sets)):
+                        u = sets[i] | sets[j]
+                        js.append(len(sets[i] & sets[j]) / len(u) if u else 1.0)
+            rows.append({"kind": kind, "measure": "jaccard", "value": round(sum(js) / len(js), 3) if js else None,
+                         "n_units": len(multi), "n_coders": int(grp["user"].nunique())})
+    return pd.DataFrame(rows, columns=["kind", "measure", "value", "n_units", "n_coders"])

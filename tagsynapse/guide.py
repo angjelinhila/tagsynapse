@@ -11,6 +11,10 @@ Open a result and expand **Add tags**. The panel opens on **Apply existing tags*
 
 Either way, every relation goes through a consistency check before it lands. If it is refused you get a reason in plain words (for example, "this would create a loop in the hierarchy"). A refusal is not an error. It is the ontology telling you something.
 
+#### The schema
+
+At the top of the **Vocabulary** tab is the schema: the kinds of tag this study uses and how each behaves. For every kind you set how many levels of abstraction it has (code, category, theme), which levels may be applied to data, whether a unit may carry only one tag of that kind, whether a definition is required, and the admission policy: closed (only tags defined top-down may be applied), open (anyone may create one and it is shared at once), or gated (a new tag lives in its creator's layer until enough coders agree). Save it before coding; change it when the study demands. Every change is versioned.
+
 #### Top-down and bottom-up
 
 The **Vocabulary** tab is where a team writes its codebook before coding: define a tag, give it a kind and a definition, and place it under a parent. That is top-down. Tags created while tagging, in Guided or Ontologist, are bottom-up; they land in the same vocabulary, marked as such, so you can see what the data demanded that the codebook did not anticipate. The vocabulary is revisable: rename a tag and its identity, relations and assignments stay; retire a tag and its history stays; merge two tags and they become one concept with both labels; remove a relation that turned out wrong. Nothing is set in stone, and nothing is lost.
@@ -43,7 +47,7 @@ The **Ontology** tab shows the global user tag graph: your tags, the task catego
 
 #### Coding
 
-The **Coding** tab is where tags become findings. Filter by tagger, kind or thread; count tags by user, community, thread, kind or unit type; see which tags occur together within a unit, a thread or an author; and collocate: every unit (or thread) carrying any of one set of tags together with any of another. In the threads corpus you can also ask for reply pairs: a unit tagged X whose direct reply is tagged Y, which is how a *claim* answered by a *counter-claim* is found. With "count a tag as any kind of it" on, a search for *skeptical* also finds everything you filed beneath it. Every table downloads as CSV.
+The **Coding** tab is where tags become findings. Filter by tagger, kind or thread; count tags by user, community, thread, kind or unit type; see which tags occur together within a unit, a thread or an author; and collocate: every unit (or thread) carrying any of one set of tags together with any of another. In the threads corpus you can also ask for reply pairs: a unit tagged X whose direct reply is tagged Y, which is how a *claim* answered by a *counter-claim* is found. With "count a tag as any kind of it" on, a search for *skeptical* also finds everything you filed beneath it. Inter-coder agreement is computed per kind over units coded by two or more people: Krippendorff's alpha for one-per-unit kinds, Jaccard overlap for the rest. Every table downloads as CSV.
 
 #### What you gain
 

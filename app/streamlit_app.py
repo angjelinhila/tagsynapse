@@ -36,6 +36,7 @@ from tagsynapse import config, store
 from tagsynapse import kb
 from tagsynapse import coding
 from tagsynapse import task_ontology as _T
+from tagsynapse import schema as _S
 kb.T = _T
 from tagsynapse.guide import GUIDE_MD
 from tagsynapse.relations import relation_bucket as _relation_bucket, RELATIONS as _RELATIONS
@@ -1747,7 +1748,15 @@ def _kind_select(key: str):
 
 
 def _finish_tagging(df, row, subreddit_key, corpus_path, model, vocab_df, vocab_emb, raw_tag_labels, legacy_parent, typed_actions):
-    """Shared tail of both tabs: legacy write, typed assertions, canonicalisation log."""
+    """Shared tail of both tabs: schema checks, legacy write, typed assertions, canonicalisation log."""
+    onto = load_kb() if config.ONTOLOGY_NODES_PATH.exists() else None
+    if onto is not None:
+        existing = get_tags_for_doc(subreddit_key, corpus_path, int(row["row_id"]))
+        raw_tag_labels, problems = kb.check_assignment(onto, raw_tag_labels, existing)
+        for pmsg in problems:
+            st.warning(pmsg)
+        if not raw_tag_labels:
+            return
     ok, msg = add_tags_to_doc(subreddit_key, corpus_path, row, ", ".join(raw_tag_labels), legacy_parent)
     if not ok:
         st.warning(msg)
@@ -1829,7 +1838,10 @@ def render_tag_entry(df, row, base_key, subreddit_key, corpus_path, model,
                 if existing:
                     st.caption("Already on this unit: " + ", ".join(sorted(existing)))
                 if st.button("Apply tag(s)", key=f"apply_btn_{base_key}", disabled=not to_apply):
-                    ok, msg = add_tags_to_doc(subreddit_key, corpus_path, row, ", ".join(to_apply), "")
+                    allowed, problems = kb.check_assignment(onto, to_apply, sorted(existing))
+                    for pmsg in problems:
+                        st.warning(pmsg)
+                    ok, msg = (add_tags_to_doc(subreddit_key, corpus_path, row, ", ".join(allowed), "") if allowed else (False, "Nothing applied."))
                     (st.success if ok else st.warning)(msg)
                     if ok:
                         st.caption("Applied existing concepts only; nothing new was created in the ontology.")
@@ -1898,7 +1910,10 @@ def render_tag_entry(df, row, base_key, subreddit_key, corpus_path, model,
                             return
                         forced = st.session_state.get("force_new_labels", set())
                         for raw_lab in raw_tag_labels:
-                            nid, created, kmsgs = kb.create_tag(onto, who, raw_lab, kind, force_new=raw_lab.lower() in forced)
+                            try:
+                                nid, created, kmsgs = kb.create_tag(onto, who, raw_lab, kind, force_new=raw_lab.lower() in forced)
+                            except PermissionError as pe:
+                                st.warning(str(pe)); continue
                             if created:
                                 st.info(f"'{raw_lab}' created as a new {onto.nodes[nid].node_type}" + (f" ({kind})" if kind else "") + ".")
                             for m in kmsgs:
@@ -1942,7 +1957,10 @@ def render_tag_entry(df, row, base_key, subreddit_key, corpus_path, model,
                             return
                         for raw_lab in raw_o:
                             if kind_o:
-                                nid, created, kmsgs = kb.create_tag(onto, who, raw_lab, kind_o)
+                                try:
+                                    nid, created, kmsgs = kb.create_tag(onto, who, raw_lab, kind_o)
+                                except PermissionError as pe:
+                                    st.warning(str(pe)); continue
                                 for m in kmsgs:
                                     st.info("✓ " + m)
                             else:
@@ -2195,6 +2213,15 @@ def tab_coding(df: pd.DataFrame, subreddit_key: str, corpus_path: str, onto):
     st.caption(f"{len(view):,} assignments · {view['row_id'].nunique():,} units · {view['thread_id'].nunique():,} threads · "
                f"{view['user'].nunique()} tagger(s) · {view['tag_label'].nunique()} distinct tags")
 
+    st.markdown("#### Inter-coder agreement")
+    excl = {name: k.exclusive for name, k in _T.SCHEMA.kinds.items()}
+    agr = coding.agreement(view, excl)
+    if agr.empty or agr["n_units"].sum() == 0:
+        st.caption("Needs units coded by at least two coders. Exclusive kinds report Krippendorff's alpha; the rest mean Jaccard.")
+    else:
+        st.dataframe(agr, use_container_width=True, hide_index=True)
+        st.caption("alpha: 1 = perfect agreement, 0 = chance (exclusive kinds). Jaccard: overlap of coders' tag sets per unit (non-exclusive kinds).")
+
     st.markdown("#### Tag frequencies")
     by = st.radio("Count by", ["user", "community", "thread", "kind", "type"], horizontal=True, key="cod_by")
     piv = coding.counts_by(view, by)
@@ -2271,6 +2298,57 @@ def tab_vocabulary(onto, df, subreddit_key, corpus_path):
     assign = load_tag_assignments()
     counts = assign["tag_label"].value_counts() if not assign.empty else pd.Series(dtype=int)
 
+    sch = _T.SCHEMA
+    with st.expander(f"Schema (version {sch.version}): the kinds of tag and how each behaves", expanded=False):
+        st.caption("Set before coding, revisable after. See docs/TASK_SCHEMA.md for what each control does.")
+        g1, g2 = st.columns(2)
+        promote_k = g1.number_input("Coders needed to share a gated tag or relation", 1, 10, int(sch.promote_k), key="sch_k")
+        sat_win = g2.number_input("Saturation window (assignments)", 20, 1000, int(sch.saturation_window), step=10, key="sch_win")
+        new_specs = {}
+        for name, k in sch.kinds.items():
+            with st.container(border=True):
+                c0, c1, c2, c3 = st.columns([1.2, 1, 1, 1])
+                c0.markdown(f"**{k.label}**  \n<span style='color:#888;font-size:0.85em'>{k.node_type}, root: {k.root_relation}</span>", unsafe_allow_html=True)
+                levels = c1.number_input("levels", 1, 5, int(k.levels), key=f"sch_lv_{name}")
+                attach = c1.multiselect("attach at", list(range(1, levels + 1)), default=[l for l in k.attach_levels if l <= levels] or [1], key=f"sch_at_{name}")
+                exclusive = c2.checkbox("one per unit", value=k.exclusive, key=f"sch_ex_{name}")
+                defreq = c2.checkbox("definition required", value=k.definition_required, key=f"sch_df_{name}")
+                admission = c3.selectbox("admission", list(_S.ADMISSION), index=_S.ADMISSION.index(k.admission), key=f"sch_ad_{name}",
+                                         help="closed: only top-down tags · open: anyone creates, shared at once · gated: created in your layer, shared at k coders")
+                automation = c3.selectbox("automation", list(_S.AUTOMATION), index=_S.AUTOMATION.index(k.automation), key=f"sch_au_{name}")
+                carriers = st.multiselect("attaches to", list(_S.CARRIERS), default=k.carriers, key=f"sch_ca_{name}",
+                                          help="unit today; span, subtree, thread and pair arrive with the thread view")
+                new_specs[name] = _S.KindSpec(k.label, k.node_type, int(levels), sorted(attach) or [1], bool(exclusive), carriers or ["unit"],
+                                              admission, k.root_relation, k.width_warn, bool(defreq), automation, list(k.seeds), k.help)
+        st.markdown("**Add a kind**")
+        a1, a2, a3, a4 = st.columns([1.2, 1, 1, 1])
+        nk_label = a1.text_input("label", key="sch_new_label", placeholder="e.g. Emotion")
+        nk_type = a2.selectbox("node type", list(_S.NODE_TYPES), key="sch_new_type")
+        nk_root = a3.selectbox("root relation", list(_S.ROOT_RELATIONS), key="sch_new_root")
+        nk_adm = a4.selectbox("admission ", list(_S.ADMISSION), index=2, key="sch_new_adm")
+        if st.button("Save schema", key="sch_save"):
+            new = _S.Schema(version=sch.version, promote_k=int(promote_k), saturation_window=int(sat_win),
+                            kinds=dict(new_specs), relations=list(sch.relations), discourse_relations=list(sch.discourse_relations))
+            if nk_label.strip():
+                key = nk_label.strip().lower().replace(" ", "_")
+                new.kinds[key] = _S.KindSpec(nk_label.strip(), nk_type, 2, [1], False, ["unit"], nk_adm,
+                                            nk_root if nk_type == "class" or nk_root != "is_a" else "instance_of", 12, True, "propose", [], "")
+            errs = new.validate()
+            if errs:
+                st.warning("Not saved: " + "; ".join(errs))
+            else:
+                _S.save_schema(new)
+                _T.set_schema(new)
+                _T.ensure_task_roots(onto)
+                st.success(f"Schema saved as version {new.version}. New kinds get their roots now.")
+
+    sat = kb.saturation()
+    if not sat.empty:
+        piv = sat.pivot_table(index="window", columns="kind", values="new_codes", aggfunc="sum").fillna(0).astype(int)
+        with st.expander("Saturation: new bottom-up codes per window of coding", expanded=False):
+            st.caption("Open coding has saturated for a kind when its recent windows are near zero.")
+            st.dataframe(piv, use_container_width=True)
+
     col_a, col_b = st.columns([1, 1])
 
     with col_a:
@@ -2278,16 +2356,24 @@ def tab_vocabulary(onto, df, subreddit_key, corpus_path):
         st.caption("Top-down: write the codebook first. Definitions are what make a tag applicable by someone else.")
         v_label = st.text_input("Tag", key="voc_label", placeholder="e.g. techno-optimism")
         v_kind = st.selectbox("Kind", list(kb.T.KINDS.keys()), format_func=lambda k: kb.T.KINDS[k]["label"], key="voc_kind")
-        v_def = st.text_area("Definition (scope note)", key="voc_def", height=90,
-                             placeholder="What it means, when to apply it, and when not to.")
+        v_spec = _T.spec(v_kind)
+        v_level = st.selectbox("Level", list(range(1, (v_spec.levels if v_spec else 3) + 1)), key="voc_level",
+                               format_func=lambda l: {1: "1 · code", 2: "2 · category", 3: "3 · theme"}.get(l, str(l)))
+        v_def = st.text_area("Definition (scope note)" + (" (required for this kind)" if v_spec and v_spec.definition_required else ""),
+                             key="voc_def", height=90, placeholder="What it means, when to apply it, and when not to.")
         v_rel = st.selectbox("Relation to a parent (optional)", ["(none)"] + list(kb.USER_RELATIONS.keys()),
                              format_func=lambda k: k if k == "(none)" else kb.USER_RELATIONS[k], key="voc_rel")
         v_parent = st.text_input("Parent or target", key="voc_parent",
                                  placeholder="a tag you defined, a task category, or a FAST heading")
         if st.button("Define", key="voc_define", disabled=not v_label.strip()):
+            if v_spec and v_spec.definition_required and not v_def.strip():
+                st.warning(f"{v_spec.label} tags need a definition before others can apply them.")
+                st.stop()
             nid, created, msgs = kb.create_tag(onto, who, v_label.strip(), v_kind, method="top_down",
                                                definition=v_def.strip() or None)
-            st.success(("Created" if created else "Updated") + f" '{onto.nodes[nid].label}'.")
+            if int(v_level) != 1:
+                kb.set_level(onto, who, v_label.strip(), int(v_level))
+            st.success(("Created" if created else "Updated") + f" '{onto.nodes[nid].label}' (level {v_level}).")
             for m in msgs:
                 st.info("✓ " + m)
             if v_rel != "(none)" and v_parent.strip():
@@ -2326,7 +2412,8 @@ def tab_vocabulary(onto, df, subreddit_key, corpus_path):
             vocab["uses"] = vocab["label"].map(counts).fillna(0).astype(int)
             vocab["parents"] = vocab["label"].map(lambda l: ", ".join(
                 f"{r['relation']} {r['dst']}" for r in kb.relations_of(onto, l) if r["src"] == l and r["relation"] in ("is_a", "instance_of", "part_of", "aspect_of", "member_of"))[:80])
-            st.dataframe(vocab[["label", "kind", "method", "uses", "parents", "definition", "status"]],
+            vocab["level"] = vocab["label"].map(lambda l: onto.nodes[kb.resolve(onto, l)].level if kb.resolve(onto, l) else 1)
+            st.dataframe(vocab[["label", "kind", "level", "method", "uses", "parents", "definition", "status"]],
                          use_container_width=True, hide_index=True, height=300)
             tot = (vocab["method"] == "top_down").sum(), (vocab["method"] == "bottom_up").sum()
             st.caption(f"{tot[0]} defined top-down · {tot[1]} created bottom-up while tagging · "
@@ -2361,6 +2448,12 @@ def tab_vocabulary(onto, df, subreddit_key, corpus_path):
                 if r4.button("Remove", key="voc_drop_btn"):
                     rel, dst = drop.split(" → ", 1)
                     ok, msg = kb.retract_relation(onto, who, target, rel, dst); (st.success if ok else st.warning)(msg)
+            spec_t = _T.spec(node.kind)
+            lv_top = spec_t.levels if spec_t else 3
+            lv = st.selectbox("Level", list(range(1, lv_top + 1)), index=min(node.level, lv_top) - 1, key="voc_lv_edit",
+                              format_func=lambda l: {1: "1 · code", 2: "2 · category", 3: "3 · theme"}.get(l, str(l)))
+            if lv != node.level and st.button("Set level", key="voc_lv_btn"):
+                ok, msg = kb.set_level(onto, who, target, int(lv)); (st.success if ok else st.warning)(msg)
             r5, r6 = st.columns(2)
             merge_into = r5.selectbox("Merge into", ["(choose)"] + [c for c in choices if c != target], key="voc_merge")
             if r5.button("Merge", key="voc_merge_btn", disabled=merge_into == "(choose)"):

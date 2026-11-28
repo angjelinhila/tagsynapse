@@ -121,6 +121,7 @@ ONTOLOGY_EDGES_PATH = TAG_DATA_DIR / "ontology_edges.csv"
 USER_ASSERTIONS_PATH = TAG_DATA_DIR / "user_assertions.csv"
 USER_NODES_PATH = TAG_DATA_DIR / "user_nodes.csv"          # user-created nodes: type + task kind
 PROPOSAL_LOG_PATH = TAG_DATA_DIR / "proposal_log.csv"      # every proposal shown in Guided, accepted or not
+SCHEMA_PATH = TAG_DATA_DIR / "schema.json"                 # the task schema (docs/TASK_SCHEMA.md)
 # How many independent users must assert a triple before it enters the shared
 # graph (docs/ONTOLOGY.md §8). 1 = every accepted assertion is shared at once;
 # raise to 2+ to turn on per-user overlays once there are several taggers.

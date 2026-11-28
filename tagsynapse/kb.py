@@ -20,10 +20,11 @@ import pandas as pd
 from . import config
 from . import relations as R
 from . import task_ontology as T
+from . import schema as S
 from .ontology import Ontology, SHARED, Decision, overlay
 from .relations import NodeType
 
-NODE_COLS = ["timestamp", "user", "node_id", "label", "node_type", "kind", "definition", "status", "method", "alt_labels"]
+NODE_COLS = ["timestamp", "user", "node_id", "label", "node_type", "kind", "definition", "status", "method", "alt_labels", "level"]
 
 ASSERTION_COLS = ["timestamp", "user", "src_label", "relation", "dst_label", "src_type", "dst_type",
                   "src_id", "dst_id", "accepted", "promoted", "violations", "action"]
@@ -74,7 +75,12 @@ def load_ontology(nodes_path: Path | None = None, edges_path: Path | None = None
     nodes_path = nodes_path or config.ONTOLOGY_NODES_PATH
     edges_path = edges_path or config.ONTOLOGY_EDGES_PATH
     if Path(nodes_path).exists() and Path(edges_path).exists():
-        onto.load_trusted(pd.read_csv(nodes_path), pd.read_csv(edges_path))
+        try:
+            edges_df = pd.read_csv(edges_path)
+        except pd.errors.EmptyDataError:
+            edges_df = pd.DataFrame(columns=["src_id", "relation", "dst_id", "layer", "provenance", "confidence", "weight"])
+        onto.load_trusted(pd.read_csv(nodes_path), edges_df)
+    T.set_schema(S.load_schema(None if assertions_path is None else Path(assertions_path).with_name("schema.json")))
     T.ensure_task_roots(onto)
     replay_nodes(onto, config.USER_NODES_PATH if assertions_path is None else Path(assertions_path).with_name("user_nodes.csv"))
     replay_assertions(onto, assertions_path or config.USER_ASSERTIONS_PATH)
@@ -100,6 +106,7 @@ def replay_nodes(onto: Ontology, path: Path) -> int:
         if g("definition") is not None: node.definition = g("definition")
         if g("status"): node.status = g("status")
         if g("method"): node.method = g("method")
+        if g("level"): node.level = int(float(g("level")))
         alts = g("alt_labels")
         if alts:
             node.alt_labels.update(a for a in alts.split("|") if a)
@@ -198,7 +205,7 @@ def _log_node(onto: Ontology, nid: str, user: str, path: Path | None = None) -> 
     n = onto.nodes[nid]
     row = {"timestamp": datetime.now(timezone.utc).isoformat(), "user": user, "node_id": nid,
            "label": n.label, "node_type": str(n.node_type), "kind": n.kind, "definition": n.definition,
-           "status": n.status, "method": n.method, "alt_labels": "|".join(sorted(n.alt_labels)) or None}
+           "status": n.status, "method": n.method, "alt_labels": "|".join(sorted(n.alt_labels)) or None, "level": n.level}
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     pd.DataFrame([row], columns=NODE_COLS).to_csv(path, mode="a", header=not Path(path).exists(), index=False)
 
@@ -230,6 +237,9 @@ def create_tag(onto: Ontology, user: str, label: str, kind: str | None = None,
     different concept despite the matching label); exact matches still resolve.
     Returns (node_id, created, messages)."""
     existed = resolve(onto, label, normalized=not force_new) is not None
+    spec = T.spec(kind)
+    if not existed and method == "bottom_up" and spec is not None and spec.admission == "closed":
+        raise PermissionError(f"'{spec.label}' is a closed kind: new {spec.label.lower()} tags are defined in the Vocabulary tab, not while tagging.")
     nid = _ensure_node(onto, label, T.node_type_for_kind(kind), user, kind, normalized=not force_new, log=False)
     node = onto.nodes[nid]
     if nid.startswith("user:"):
@@ -247,6 +257,78 @@ def create_tag(onto: Ontology, user: str, label: str, kind: str | None = None,
         else:
             msgs.append(f"could not file under {onto.nodes[auto[1]].label}: {explain(dec.violations)}")
     return nid, not existed, msgs
+
+
+def set_level(onto: Ontology, user: str, label: str, level: int) -> tuple[bool, str]:
+    """Move a tag between abstraction levels within its kind (code -> category -> theme)."""
+    nid = resolve(onto, label)
+    if not nid or not nid.startswith("user:"):
+        return False, "Only user-created tags have levels."
+    node = onto.nodes[nid]
+    spec = T.spec(node.kind)
+    top = spec.levels if spec else 5
+    if not 1 <= level <= top:
+        return False, f"Level must be between 1 and {top} for this kind."
+    node.level = level
+    _log_node(onto, nid, user)
+    return True, f"'{node.label}' is now level {level}."
+
+
+def check_assignment(onto: Ontology, labels: list[str], existing: list[str]) -> tuple[list[str], list[str]]:
+    """Enforce the schema at assignment time: a tag's level must be in its
+    kind's attach_levels, and an exclusive kind admits one tag per carrier.
+    Returns (labels that may be applied, messages for the ones that may not)."""
+    ok, msgs = [], []
+    kinds_present = {}
+    for lab in existing:
+        nid = resolve(onto, lab)
+        if nid and onto.nodes[nid].kind:
+            kinds_present.setdefault(onto.nodes[nid].kind, []).append(onto.nodes[nid].label)
+    for lab in labels:
+        nid = resolve(onto, lab)
+        if not nid:
+            ok.append(lab); continue
+        node = onto.nodes[nid]
+        spec = T.spec(node.kind)
+        if node.status == "retired":
+            msgs.append(f"'{node.label}' is retired; restore it in the Vocabulary tab to use it."); continue
+        if spec and node.level not in spec.attach_levels and nid.startswith("user:"):
+            msgs.append(f"'{node.label}' is a level-{node.level} {spec.label.lower()}; this kind attaches at level {', '.join(map(str, spec.attach_levels))} only."); continue
+        if spec and spec.exclusive:
+            held = kinds_present.get(node.kind, [])
+            if held and node.label not in held:
+                msgs.append(f"'{node.label}': {spec.label} is one per unit and this unit already has '{held[0]}'. Remove it first."); continue
+            kinds_present.setdefault(node.kind, []).append(node.label)
+        ok.append(lab)
+    return ok, msgs
+
+
+def saturation(nodes_log_path: Path | None = None, assignments_path: Path | None = None, window: int | None = None) -> pd.DataFrame:
+    """New bottom-up codes per `window` assignments, per kind, in order of coding.
+    Open coding has saturated when the last windows are near zero."""
+    np_ = nodes_log_path or config.USER_NODES_PATH
+    ap = assignments_path or config.TAG_ASSIGN_PATH
+    window = window or T.SCHEMA.saturation_window
+    if not Path(np_).exists() or not Path(ap).exists():
+        return pd.DataFrame(columns=["window", "kind", "new_codes", "assignments"])
+    nodes = pd.read_csv(np_); asg = pd.read_csv(ap)
+    if "timestamp" not in asg.columns or asg.empty:
+        return pd.DataFrame(columns=["window", "kind", "new_codes", "assignments"])
+    nodes = nodes.sort_values("timestamp").drop_duplicates("node_id", keep="first")
+    nodes = nodes[nodes.get("method", pd.Series(dtype=str)).fillna("") != "top_down"] if "method" in nodes.columns else nodes
+    asg = asg[asg["timestamp"].astype(str) != ""].sort_values("timestamp").reset_index(drop=True)
+    if asg.empty:
+        return pd.DataFrame(columns=["window", "kind", "new_codes", "assignments"])
+    asg["window"] = asg.index // window
+    bounds = asg.groupby("window")["timestamp"].agg(["min", "max"])
+    rows = []
+    for w, b in bounds.iterrows():
+        created = nodes[(nodes["timestamp"] >= b["min"]) & (nodes["timestamp"] <= b["max"])]
+        for kind, grp in created.groupby(created["kind"].fillna("(no kind)")):
+            rows.append({"window": int(w), "kind": kind, "new_codes": int(len(grp)), "assignments": int((asg["window"] == w).sum())})
+        if created.empty:
+            rows.append({"window": int(w), "kind": "(all)", "new_codes": 0, "assignments": int((asg["window"] == w).sum())})
+    return pd.DataFrame(rows, columns=["window", "kind", "new_codes", "assignments"])
 
 
 def default_relation(src_type: str, dst_type: str) -> str:
@@ -337,7 +419,7 @@ def assert_user(onto: Ontology, user: str, src_label: str, relation: str, dst_la
     """Create missing nodes, propose the typed edge into the user's overlay,
     promote if enough users agree, log the outcome. Returns (Decision, message)."""
     path = path or config.USER_ASSERTIONS_PATH
-    min_users = config.PROMOTE_MIN_USERS if min_users is None else min_users
+    min_users = T.SCHEMA.promote_k if min_users is None else min_users
     user = (user or "anonymous").strip() or "anonymous"
     if relation not in USER_RELATIONS:
         return Decision(False, None, [("unknown_relation", relation)]), f"'{relation}' is not a relation users can assert."

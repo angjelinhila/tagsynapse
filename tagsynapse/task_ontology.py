@@ -22,22 +22,27 @@ from .ontology import Ontology, SHARED
 
 PROVENANCE = "task"
 
-KINDS: dict[str, dict] = {
-    "topic": {"label": "Topic", "node_type": "class", "root": False,
-              "help": "What the unit is about. Anchors to FAST concepts (agentic AI is a kind of Intelligent agents)."},
-    "actor": {"label": "Actor", "node_type": "individual", "root": False,
-              "help": "A specific person, organisation or system that is implicated (OpenAI, GPT-4, Geoffrey Hinton)."},
-    "stance": {"label": "Stance", "node_type": "class", "root": True, "seeds": [],
-               "help": "How the speaker leans toward the topic (optimistic, skeptical, hype-critical…). Yours to define."},
-    "frame": {"label": "Frame", "node_type": "class", "root": True, "seeds": [],
-              "help": "The lens the unit uses (existential risk, labour displacement, capability, regulation…). Yours to define."},
-    "discursive_role": {"label": "Discursive role", "node_type": "class", "root": True,
-                        "seeds": ["claim", "counter-claim", "question", "anecdote", "evidence-citing",
-                                  "clarification", "joke or irony", "meta-comment"],
-                        "help": "What kind of move the unit makes in the thread. Reply structure matters here: a counter-claim answers a claim."},
-    "event": {"label": "Event", "node_type": "event", "root": True, "seeds": [],
-              "help": "A datable happening the unit is anchored to (GPT-4 release, OpenAI board crisis)."},
-}
+from . import schema as S
+
+# KINDS is derived from the current schema (docs/TASK_SCHEMA.md §7). It is
+# refreshed by set_schema(), which kb.load_ontology calls after loading
+# TAG_DATA_DIR/schema.json; the module-level default is the shipped schema.
+KINDS: dict[str, dict] = {}
+SCHEMA: S.Schema = S.default_schema()
+
+
+def set_schema(schema: S.Schema) -> None:
+    global KINDS, SCHEMA
+    SCHEMA = schema
+    KINDS = {name: {"label": k.label, "node_type": k.node_type, "root": k.root_relation != "none",
+                    "seeds": list(k.seeds), "help": k.help, "spec": k} for name, k in schema.kinds.items()}
+
+
+set_schema(SCHEMA)
+
+
+def spec(kind: str | None) -> S.KindSpec | None:
+    return SCHEMA.kinds.get(kind or "")
 
 
 def root_id(kind: str) -> str:
@@ -55,10 +60,10 @@ def node_type_for_kind(kind: str | None) -> str:
 
 def relation_for_kind(kind: str | None) -> tuple[str, str] | None:
     """The structural edge a tag of this kind gets automatically, if any."""
-    k = KINDS.get(kind or "")
-    if not k or not k["root"]:
+    k = spec(kind)
+    if not k or k.root_relation == "none":
         return None
-    return ("instance_of" if kind == "event" else "is_a", root_id(kind))
+    return (k.root_relation, root_id(kind))
 
 
 def ensure_task_roots(onto: Ontology) -> int:

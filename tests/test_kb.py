@@ -10,6 +10,9 @@ from tagsynapse.fast_import import import_fast
 def _isolate_logs(tmp_path, monkeypatch):
     monkeypatch.setattr(_config, "USER_NODES_PATH", tmp_path / "user_nodes.csv")
     monkeypatch.setattr(_config, "USER_ASSERTIONS_PATH", tmp_path / "a.csv")
+    monkeypatch.setattr(_config, "TAG_DATA_DIR", tmp_path)
+    from tagsynapse import task_ontology as T, schema as S
+    T.set_schema(S.default_schema())
 
 
 def _onto(tmp_path):
@@ -71,8 +74,8 @@ def test_replay_restores_user_assertions(tmp_path):
 
 def test_task_roots_seeded_and_create_tag_files_under_kind(tmp_path):
     o = _onto(tmp_path)
-    assert "task:discursive_role" in o.nodes and "task:discursive_role:counter_claim" in o.nodes
-    assert "task:discursive_role" in o.closure("task:discursive_role:counter_claim", "is_a")
+    assert "task:discursive_role" in o.nodes and "task:discursive_role:claim" in o.nodes
+    assert "task:discursive_role" in o.closure("task:discursive_role:claim", "is_a")
     nid, created, msgs = kb.create_tag(o, "a", "skeptical", "stance")
     assert created and o.nodes[nid].kind == "stance" and "task:stance" in o.closure(nid, "is_a")
     nid2, created2, _ = kb.create_tag(o, "a", "GPT-4 release", "event")
@@ -142,7 +145,7 @@ def test_vocabulary_search_and_hint(tmp_path):
     kb.create_tag(o, "a", "AI Replacement of Human Relationships", "topic")
     kb.create_tag(o, "a", "doomer", "stance")
     v = kb.vocabulary(o)
-    assert set(v["label"]) >= {"AI Replacement of Human Relationships", "doomer", "counter-claim"}
+    assert set(v["label"]) >= {"AI Replacement of Human Relationships", "doomer", "claim"}
     assert "Artificial intelligence" not in set(v["label"])
     assert set(kb.search_fast(o, "intellig")) == {"Artificial intelligence", "Intelligent agents"}
     assert kb.search_fast(o, "software agents") == ["Intelligent agents"]

@@ -47,6 +47,7 @@ class Node:
     definition: str | None = None        # scope note: what the tag means and when to apply it
     status: str = "active"               # active | retired (kept for history and assignments, hidden from pickers)
     method: str | None = None            # top_down (authored in the Vocabulary tab) | bottom_up (created while tagging)
+    level: int = 1                       # abstraction level within its kind: 1 code, 2 category, 3 theme...
 
     def __post_init__(self):
         self.node_type = NodeType(self.node_type)
@@ -317,6 +318,9 @@ class Ontology:
     # ---------------------------------------------------------------- export
     def edges_df(self):
         import pandas as pd
+        cols = ["src_id", "src_label", "relation", "dst_id", "dst_label", "layer", "provenance", "confidence", "weight", "bucket"]
+        if not self.edges:
+            return pd.DataFrame(columns=cols)
         return pd.DataFrame([{
             "src_id": e.src, "src_label": self.nodes[e.src].label, "relation": e.rel,
             "dst_id": e.dst, "dst_label": self.nodes[e.dst].label, "layer": e.layer,
@@ -329,5 +333,5 @@ class Ontology:
         return pd.DataFrame([{
             "node_id": n.id, "label": n.label, "node_type": str(n.node_type), "facet": n.facet,
             "alt_labels": "|".join(sorted(n.alt_labels)), "provenance": n.provenance, "kind": n.kind,
-            "definition": n.definition, "status": n.status, "method": n.method,
+            "definition": n.definition, "status": n.status, "method": n.method, "level": n.level,
         } for n in self.nodes.values()])
