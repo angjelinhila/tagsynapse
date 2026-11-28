@@ -11,6 +11,10 @@ Open a result and expand **Add tags**. The panel opens on **Apply existing tags*
 
 Either way, every relation goes through a consistency check before it lands. If it is refused you get a reason in plain words (for example, "this would create a loop in the hierarchy"). A refusal is not an error. It is the ontology telling you something.
 
+#### Top-down and bottom-up
+
+The **Vocabulary** tab is where a team writes its codebook before coding: define a tag, give it a kind and a definition, and place it under a parent. That is top-down. Tags created while tagging, in Guided or Ontologist, are bottom-up; they land in the same vocabulary, marked as such, so you can see what the data demanded that the codebook did not anticipate. The vocabulary is revisable: rename a tag and its identity, relations and assignments stay; retire a tag and its history stays; merge two tags and they become one concept with both labels; remove a relation that turned out wrong. Nothing is set in stone, and nothing is lost.
+
 #### What the relations mean
 
 **is a kind of**: a subclass. *Agentic AI* is a kind of *intelligent agents*. Everything true of the broader kind is inherited by the narrower one.
@@ -28,6 +32,10 @@ A tag is a **class** (a kind; there can be many of them: *transformers*, *skepti
 #### Thread context
 
 In the threads corpus a unit is a submission or a comment inside a reply tree, and who replied to whom is part of the meaning. The **In this thread** panel shows the unit's parent and its direct replies, with their tags, so a *counter-claim* can be read against the *claim* it answers. In **Browse by tags** you can also pull in the parents or replies of matched units.
+
+#### Export context
+
+The **Export context** tab assembles retrieved units into a block of text you can take to an external model or into a report. It generates nothing itself.
 
 #### Monitoring
 

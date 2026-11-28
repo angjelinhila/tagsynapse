@@ -1820,15 +1820,12 @@ def render_tag_entry(df, row, base_key, subreddit_key, corpus_path, model,
                     chosen = st.multiselect("Tags from the task vocabulary", labels, key=f"apply_pick_{base_key}",
                                             help="Type to filter. These are tags you or your collaborators already created.")
                     picked = [c.split("  ·  ")[0] for c in chosen]
-                fq = st.text_input("Or a FAST heading (type to search)", key=f"apply_fast_q_{base_key}", placeholder="e.g. Artificial intelligence--Social aspects")
-                fast_pick = []
-                if fq.strip():
-                    hits = kb.search_fast(onto, fq)
-                    if hits:
-                        fast_pick = st.multiselect("FAST matches", hits, key=f"apply_fast_pick_{base_key}")
-                    else:
-                        st.caption("No FAST heading matches that text.")
-                to_apply = [t for t in (picked if not vocab.empty else []) + fast_pick if t not in existing]
+                if not vocab.empty and picked:
+                    for lab in picked:
+                        d = vocab.loc[vocab["label"] == lab, "definition"]
+                        if len(d) and str(d.iloc[0]).strip():
+                            st.caption(f"{lab}: {d.iloc[0]}")
+                to_apply = [t for t in (picked if not vocab.empty else []) if t not in existing]
                 if existing:
                     st.caption("Already on this unit: " + ", ".join(sorted(existing)))
                 if st.button("Apply tag(s)", key=f"apply_btn_{base_key}", disabled=not to_apply):
@@ -2260,6 +2257,120 @@ def tab_coding(df: pd.DataFrame, subreddit_key: str, corpus_path: str, onto):
         show_cols = [c for c in ["row_id", "tag_label", "kind", "user", "timestamp", "thread_id", "author", "type", "depth", "created_dt"] if c in view.columns]
         st.dataframe(view[show_cols].sort_values(["thread_id", "row_id"]), use_container_width=True, hide_index=True)
         st.download_button("Download coding table (CSV)", view[show_cols].to_csv(index=False).encode(), "coding_table.csv", key="cod_dl_table")
+
+
+# ---------------------------------------------------------------------------
+# Vocabulary tab: author the task ontology top-down, revise it, see what came bottom-up
+# ---------------------------------------------------------------------------
+def tab_vocabulary(onto, df, subreddit_key, corpus_path):
+    st.subheader("Vocabulary: the task ontology, top-down and bottom-up")
+    if onto is None:
+        st.info("The typed ontology has not been built yet.")
+        return
+    who = st.session_state.get("user_id", "anonymous")
+    assign = load_tag_assignments()
+    counts = assign["tag_label"].value_counts() if not assign.empty else pd.Series(dtype=int)
+
+    col_a, col_b = st.columns([1, 1])
+
+    with col_a:
+        st.markdown("#### Define a tag")
+        st.caption("Top-down: write the codebook first. Definitions are what make a tag applicable by someone else.")
+        v_label = st.text_input("Tag", key="voc_label", placeholder="e.g. techno-optimism")
+        v_kind = st.selectbox("Kind", list(kb.T.KINDS.keys()), format_func=lambda k: kb.T.KINDS[k]["label"], key="voc_kind")
+        v_def = st.text_area("Definition (scope note)", key="voc_def", height=90,
+                             placeholder="What it means, when to apply it, and when not to.")
+        v_rel = st.selectbox("Relation to a parent (optional)", ["(none)"] + list(kb.USER_RELATIONS.keys()),
+                             format_func=lambda k: k if k == "(none)" else kb.USER_RELATIONS[k], key="voc_rel")
+        v_parent = st.text_input("Parent or target", key="voc_parent",
+                                 placeholder="a tag you defined, a task category, or a FAST heading")
+        if st.button("Define", key="voc_define", disabled=not v_label.strip()):
+            nid, created, msgs = kb.create_tag(onto, who, v_label.strip(), v_kind, method="top_down",
+                                               definition=v_def.strip() or None)
+            st.success(("Created" if created else "Updated") + f" '{onto.nodes[nid].label}'.")
+            for m in msgs:
+                st.info("✓ " + m)
+            if v_rel != "(none)" and v_parent.strip():
+                dec, kmsg = kb.assert_user(onto, who, v_label.strip(), v_rel, v_parent.strip(),
+                                           src_type=str(onto.nodes[nid].node_type), dst_type="class")
+                (st.info if dec else st.warning)(kmsg)
+
+        st.markdown("#### Import a codebook (CSV)")
+        st.caption("Columns: label, kind, definition, relation, parent. Rows become top-down tags.")
+        up = st.file_uploader("Codebook CSV", type=["csv"], key="voc_upload", label_visibility="collapsed")
+        if up is not None and st.button("Import", key="voc_import"):
+            cb = pd.read_csv(up)
+            n_ok = 0
+            for r in cb.itertuples(index=False):
+                lab = str(getattr(r, "label", "")).strip()
+                if not lab:
+                    continue
+                kind = str(getattr(r, "kind", "") or "").strip() or None
+                kind = kind if kind in kb.T.KINDS else None
+                nid, created, _ = kb.create_tag(onto, who, lab, kind, method="top_down",
+                                                definition=str(getattr(r, "definition", "") or "").strip() or None)
+                rel = str(getattr(r, "relation", "") or "").strip(); par = str(getattr(r, "parent", "") or "").strip()
+                if rel in kb.USER_RELATIONS and par:
+                    kb.assert_user(onto, who, lab, rel, par, src_type=str(onto.nodes[nid].node_type), dst_type="class")
+                n_ok += 1
+            st.success(f"Imported {n_ok} tags.")
+
+    with col_b:
+        st.markdown("#### The vocabulary")
+        show_retired = st.checkbox("Show retired tags", value=False, key="voc_retired")
+        vocab = kb.vocabulary(onto, include_retired=show_retired)
+        if vocab.empty:
+            st.caption("Nothing defined yet.")
+        else:
+            vocab = vocab.copy()
+            vocab["uses"] = vocab["label"].map(counts).fillna(0).astype(int)
+            vocab["parents"] = vocab["label"].map(lambda l: ", ".join(
+                f"{r['relation']} {r['dst']}" for r in kb.relations_of(onto, l) if r["src"] == l and r["relation"] in ("is_a", "instance_of", "part_of", "aspect_of", "member_of"))[:80])
+            st.dataframe(vocab[["label", "kind", "method", "uses", "parents", "definition", "status"]],
+                         use_container_width=True, hide_index=True, height=300)
+            tot = (vocab["method"] == "top_down").sum(), (vocab["method"] == "bottom_up").sum()
+            st.caption(f"{tot[0]} defined top-down · {tot[1]} created bottom-up while tagging · "
+                       f"{(vocab['definition'] == '').sum()} without a definition")
+            st.download_button("Download vocabulary (CSV)", vocab.to_csv(index=False).encode(), "vocabulary.csv", key="voc_dl")
+
+        st.markdown("#### Revise a tag")
+        st.caption("Bottom-up: what tagging revealed. Rename keeps identity; retire keeps history; merge declares two tags one concept.")
+        choices = sorted(vocab["label"].tolist()) if not vocab.empty else []
+        target = st.selectbox("Tag", ["(choose)"] + choices, key="voc_target")
+        if target != "(choose)":
+            node = onto.nodes[kb.resolve(onto, target)]
+            rels = kb.relations_of(onto, target)
+            if rels:
+                st.caption("Relations: " + "; ".join(f"{r['src']} {r['relation']} {r['dst']}" for r in rels[:8]))
+            r1, r2 = st.columns(2)
+            new_name = r1.text_input("Rename to", key="voc_rename")
+            if r1.button("Rename", key="voc_rename_btn", disabled=not new_name.strip()):
+                ok, msg = kb.rename_tag(onto, who, target, new_name.strip()); (st.success if ok else st.warning)(msg)
+            new_def = r2.text_area("Definition", value=node.definition or "", key="voc_def_edit", height=68)
+            if r2.button("Save definition", key="voc_def_btn"):
+                ok, msg = kb.set_definition(onto, who, target, new_def); (st.success if ok else st.warning)(msg)
+            r3, r4 = st.columns(2)
+            move_rel = r3.selectbox("Add relation", list(kb.USER_RELATIONS.keys()), format_func=lambda k: kb.USER_RELATIONS[k], key="voc_move_rel")
+            move_to = r3.text_input("to", key="voc_move_to", placeholder="tag, task category or FAST heading")
+            if r3.button("Add", key="voc_move_btn", disabled=not move_to.strip()):
+                dec, kmsg = kb.assert_user(onto, who, target, move_rel, move_to.strip(), src_type=str(node.node_type), dst_type="class")
+                (st.success if dec else st.warning)(kmsg)
+            own = [r for r in rels if r["src"] == target]
+            if own:
+                drop = r4.selectbox("Remove relation", [f"{r['relation']} → {r['dst']}" for r in own], key="voc_drop")
+                if r4.button("Remove", key="voc_drop_btn"):
+                    rel, dst = drop.split(" → ", 1)
+                    ok, msg = kb.retract_relation(onto, who, target, rel, dst); (st.success if ok else st.warning)(msg)
+            r5, r6 = st.columns(2)
+            merge_into = r5.selectbox("Merge into", ["(choose)"] + [c for c in choices if c != target], key="voc_merge")
+            if r5.button("Merge", key="voc_merge_btn", disabled=merge_into == "(choose)"):
+                ok, msg = kb.merge_tags(onto, who, target, merge_into); (st.success if ok else st.warning)(msg)
+            if node.status == "active":
+                if r6.button("Retire", key="voc_retire_btn"):
+                    ok, msg = kb.retire_tag(onto, who, target); (st.success if ok else st.warning)(msg)
+            else:
+                if r6.button("Restore", key="voc_restore_btn"):
+                    ok, msg = kb.retire_tag(onto, who, target, restore=True); (st.success if ok else st.warning)(msg)
 
 
 def tab_semantic_search(
@@ -3370,9 +3481,12 @@ def main():
     ts_coverage = df["created_dt"].notna().mean() if "created_dt" in df.columns else 0.0
     st.caption(f"Timestamps present for ~{ts_coverage*100:.1f}% of documents.")
 
-    tab1, tab2, tab3, tab4, tab5 = st.tabs(
-        ["Semantic & Lexical Search", "RAG Context", "Analytics", "Ontology", "Coding"]
+    tab1, tab_voc, tab2, tab3, tab4, tab5 = st.tabs(
+        ["Semantic & Lexical Search", "Vocabulary", "Export context", "Analytics", "Ontology", "Coding"]
     )
+
+    with tab_voc:
+        tab_vocabulary(load_kb() if config.ONTOLOGY_NODES_PATH.exists() else None, df, chosen_key, corpus_path)
 
     with tab1:
         tab_semantic_search(

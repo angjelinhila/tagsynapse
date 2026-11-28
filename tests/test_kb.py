@@ -150,3 +150,28 @@ def test_vocabulary_search_and_hint(tmp_path):
     assert "is a kind of" in hint and "is a member of" not in hint
     dec, msg = kb.assert_user(o, "a", "AI Replacement of Human Relationships", "member_of", "Artificial intelligence")
     assert not dec and "you can say" in msg
+
+
+def test_top_down_definition_rename_retire_merge_and_replay(tmp_path):
+    o = _onto(tmp_path); p = tmp_path / "a.csv"
+    nid, created, _ = kb.create_tag(o, "a", "techno-optimism", "stance", method="top_down", definition="Speaker expects AI to improve outcomes.")
+    assert created and o.nodes[nid].method == "top_down" and o.nodes[nid].definition.startswith("Speaker")
+    ok, _ = kb.rename_tag(o, "a", "techno-optimism", "optimistic")
+    assert ok and o.nodes[nid].label == "optimistic" and "techno-optimism" in o.nodes[nid].alt_labels
+    assert kb.resolve(o, "techno-optimism") == nid
+    kb.create_tag(o, "a", "hopeful", None)
+    ok, msg = kb.merge_tags(o, "a", "hopeful", "optimistic")
+    assert ok and o.nodes[kb.resolve(o, "hopeful")].status == "retired"
+    assert "hopeful" in o.nodes[nid].alt_labels
+    assert "hopeful" not in set(kb.vocabulary(o)["label"]) and "hopeful" in set(kb.vocabulary(o, include_retired=True)["label"])
+    dec, _ = kb.assert_user(o, "a", "optimistic", "is_a", "Stance", path=p)
+    assert dec and "task:stance" in o.closure(nid, "is_a")
+    ok, _ = kb.retract_relation(o, "a", "optimistic", "is_a", "Stance")
+    assert ok and "task:stance" not in o.closure(nid, "is_a")
+    o2 = kb.load_ontology(tmp_path / "n.csv", tmp_path / "e.csv", p)
+    n2 = kb.resolve(o2, "optimistic")
+    assert n2 == nid and o2.nodes[n2].label == "optimistic" and o2.nodes[n2].method == "top_down"
+    assert o2.nodes[n2].definition.startswith("Speaker")
+    assert o2.nodes[kb.resolve(o2, "hopeful")].status == "retired"
+    assert "task:stance" not in o2.closure(n2, "is_a")
+    assert any(r["relation"] == "equivalent" for r in kb.relations_of(o2, "optimistic"))

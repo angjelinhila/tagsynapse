@@ -44,6 +44,9 @@ class Node:
     alt_labels: set[str] = field(default_factory=set)
     provenance: str = "system"
     kind: str | None = None              # task-relative kind: topic / actor / stance / frame / discursive_role / event
+    definition: str | None = None        # scope note: what the tag means and when to apply it
+    status: str = "active"               # active | retired (kept for history and assignments, hidden from pickers)
+    method: str | None = None            # top_down (authored in the Vocabulary tab) | bottom_up (created while tagging)
 
     def __post_init__(self):
         self.node_type = NodeType(self.node_type)
@@ -326,4 +329,5 @@ class Ontology:
         return pd.DataFrame([{
             "node_id": n.id, "label": n.label, "node_type": str(n.node_type), "facet": n.facet,
             "alt_labels": "|".join(sorted(n.alt_labels)), "provenance": n.provenance, "kind": n.kind,
+            "definition": n.definition, "status": n.status, "method": n.method,
         } for n in self.nodes.values()])

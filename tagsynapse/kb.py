@@ -23,10 +23,10 @@ from . import task_ontology as T
 from .ontology import Ontology, SHARED, Decision, overlay
 from .relations import NodeType
 
-NODE_COLS = ["timestamp", "user", "node_id", "label", "node_type", "kind"]
+NODE_COLS = ["timestamp", "user", "node_id", "label", "node_type", "kind", "definition", "status", "method", "alt_labels"]
 
 ASSERTION_COLS = ["timestamp", "user", "src_label", "relation", "dst_label", "src_type", "dst_type",
-                  "src_id", "dst_id", "accepted", "promoted", "violations"]
+                  "src_id", "dst_id", "accepted", "promoted", "violations", "action"]
 
 # Relations a user can pick in the tag form, with the words shown for each.
 USER_RELATIONS = {
@@ -89,13 +89,22 @@ def replay_nodes(onto: Ontology, path: Path) -> int:
     df = pd.read_csv(path)
     n = 0
     for r in df.itertuples(index=False):
-        kind = None if pd.isna(r.kind) else str(r.kind)
-        if str(r.node_id) in onto.nodes:
-            if kind:
-                onto.nodes[str(r.node_id)].kind = kind
-            continue
-        onto.add_node(str(r.node_id), str(r.label), str(r.node_type), provenance=f"user:{r.user}", kind=kind)
-        n += 1
+        g = lambda k, default=None: (default if (not hasattr(r, k) or pd.isna(getattr(r, k))) else str(getattr(r, k)))
+        nid = str(r.node_id)
+        if nid not in onto.nodes:
+            onto.add_node(nid, str(r.label), str(r.node_type), provenance=f"user:{r.user}", kind=g("kind"))
+            n += 1
+        node = onto.nodes[nid]
+        node.label = str(r.label)                      # renames replay in order; the last one wins
+        if g("kind"): node.kind = g("kind")
+        if g("definition") is not None: node.definition = g("definition")
+        if g("status"): node.status = g("status")
+        if g("method"): node.method = g("method")
+        alts = g("alt_labels")
+        if alts:
+            node.alt_labels.update(a for a in alts.split("|") if a)
+    if hasattr(onto, "_label_index"):
+        del onto._label_index                           # labels may have changed
     return n
 
 
@@ -109,14 +118,23 @@ def replay_assertions(onto: Ontology, path: Path) -> int:
     for r in df.itertuples(index=False):
         if not bool(r.accepted):
             continue
-        _ensure_node(onto, str(r.src_label), str(r.src_type or "class"), str(r.user))
-        _ensure_node(onto, str(r.dst_label), str(r.dst_type or "class"), str(r.user))
-        src, dst = resolve(onto, str(r.src_label)), resolve(onto, str(r.dst_label))
-        if src and dst:
-            dec = onto.propose(str(r.user), src, str(r.relation), dst)
-            if dec and bool(r.promoted):
-                onto.promote(src, str(r.relation), dst, min_users=0, provenance=f"user:{r.user}")
-            n += int(bool(dec))
+        action = str(getattr(r, "action", "assert") or "assert")
+        src = onto.nodes.get(str(getattr(r, "src_id", ""))) and str(r.src_id) or None
+        dst = onto.nodes.get(str(getattr(r, "dst_id", ""))) and str(r.dst_id) or None
+        if src is None or dst is None:
+            _ensure_node(onto, str(r.src_label), str(r.src_type or "class"), str(r.user), log=False)
+            _ensure_node(onto, str(r.dst_label), str(r.dst_type or "class"), str(r.user), log=False)
+            src, dst = resolve(onto, str(r.src_label)), resolve(onto, str(r.dst_label))
+        if not (src and dst):
+            continue
+        if action == "retract":
+            onto.retract(src, str(r.relation), dst, layer=SHARED)
+            onto.retract(src, str(r.relation), dst, layer=overlay(str(r.user)))
+            continue
+        dec = onto.propose(str(r.user), src, str(r.relation), dst)
+        if dec and bool(r.promoted):
+            onto.promote(src, str(r.relation), dst, min_users=0, provenance=f"user:{r.user}")
+        n += int(bool(dec))
     return n
 
 
@@ -179,7 +197,8 @@ def _log_node(onto: Ontology, nid: str, user: str, path: Path | None = None) -> 
     path = path or config.USER_NODES_PATH
     n = onto.nodes[nid]
     row = {"timestamp": datetime.now(timezone.utc).isoformat(), "user": user, "node_id": nid,
-           "label": n.label, "node_type": str(n.node_type), "kind": n.kind}
+           "label": n.label, "node_type": str(n.node_type), "kind": n.kind, "definition": n.definition,
+           "status": n.status, "method": n.method, "alt_labels": "|".join(sorted(n.alt_labels)) or None}
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     pd.DataFrame([row], columns=NODE_COLS).to_csv(path, mode="a", header=not Path(path).exists(), index=False)
 
@@ -204,14 +223,21 @@ def _ensure_node(onto: Ontology, label: str, node_type: str, user: str, kind: st
 
 
 def create_tag(onto: Ontology, user: str, label: str, kind: str | None = None,
-               *, force_new: bool = False) -> tuple[str, bool, list[str]]:
+               *, force_new: bool = False, method: str = "bottom_up", definition: str | None = None) -> tuple[str, bool, list[str]]:
     """Create (or resolve) a tag node of the given task kind, with the kind's
     automatic structural edge (stance -> is_a Stance, event -> instance_of
     Event...). `force_new` skips normalized identity (the user said this is a
     different concept despite the matching label); exact matches still resolve.
     Returns (node_id, created, messages)."""
     existed = resolve(onto, label, normalized=not force_new) is not None
-    nid = _ensure_node(onto, label, T.node_type_for_kind(kind), user, kind, normalized=not force_new)
+    nid = _ensure_node(onto, label, T.node_type_for_kind(kind), user, kind, normalized=not force_new, log=False)
+    node = onto.nodes[nid]
+    if nid.startswith("user:"):
+        if not existed:
+            node.method = method
+        if definition:
+            node.definition = definition
+        _log_node(onto, nid, user)
     msgs = []
     auto = T.relation_for_kind(kind)
     if auto and not onto.has_edge(nid, auto[0], auto[1]):
@@ -333,10 +359,108 @@ def assert_user(onto: Ontology, user: str, src_label: str, relation: str, dst_la
     row = {"timestamp": datetime.now(timezone.utc).isoformat(), "user": user, "src_label": onto.nodes[src].label,
            "relation": relation, "dst_label": onto.nodes[dst].label, "src_type": str(onto.nodes[src].node_type),
            "dst_type": str(onto.nodes[dst].node_type), "src_id": src, "dst_id": dst,
-           "accepted": bool(dec), "promoted": promoted, "violations": "|".join(v[0] for v in dec.violations)}
+           "accepted": bool(dec), "promoted": promoted, "violations": "|".join(v[0] for v in dec.violations),
+           "action": "assert"}
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     pd.DataFrame([row], columns=ASSERTION_COLS).to_csv(path, mode="a", header=not Path(path).exists(), index=False)
     return dec, msg
+
+
+# ---------------------------------------------------------------- revision
+def _log_action(onto, user, src, rel, dst, action, path=None):
+    path = path or config.USER_ASSERTIONS_PATH
+    row = {"timestamp": datetime.now(timezone.utc).isoformat(), "user": user, "src_label": onto.nodes[src].label,
+           "relation": rel, "dst_label": onto.nodes[dst].label, "src_type": str(onto.nodes[src].node_type),
+           "dst_type": str(onto.nodes[dst].node_type), "src_id": src, "dst_id": dst, "accepted": True,
+           "promoted": True, "violations": "", "action": action}
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame([row], columns=ASSERTION_COLS).to_csv(path, mode="a", header=not Path(path).exists(), index=False)
+
+
+def retract_relation(onto: Ontology, user: str, src_label: str, relation: str, dst_label: str) -> tuple[bool, str]:
+    """Remove a typed edge (from the shared graph and the user's overlay) and
+    log the retraction so it survives a restart. Revisable, not append-only."""
+    src, dst = resolve(onto, src_label), resolve(onto, dst_label)
+    if not (src and dst):
+        return False, "One of the two tags does not exist."
+    removed = onto.retract(src, relation, dst, layer=SHARED) | onto.retract(src, relation, dst, layer=overlay(user))
+    if not removed:
+        return False, "No such relation to remove."
+    _log_action(onto, user, src, relation, dst, "retract")
+    return True, f"Removed: {onto.nodes[src].label} {USER_RELATIONS.get(relation, relation)} {onto.nodes[dst].label}."
+
+
+def relations_of(onto: Ontology, label: str) -> list[dict]:
+    """Typed relations a tag participates in (shared + any overlay), for the revision view."""
+    nid = resolve(onto, label)
+    if not nid:
+        return []
+    out = []
+    for e in onto.edges.values():
+        if (e.src == nid or e.dst == nid) and R.RELATIONS[e.rel].layer == "ontological":
+            out.append({"src": onto.nodes[e.src].label, "relation": e.rel, "dst": onto.nodes[e.dst].label,
+                        "layer": e.layer, "provenance": e.provenance, "confidence": e.confidence})
+    return out
+
+
+def rename_tag(onto: Ontology, user: str, label: str, new_label: str) -> tuple[bool, str]:
+    """Change the preferred label; the old one becomes an alternate. Identity
+    (the node id) and every assignment and relation are untouched."""
+    nid = resolve(onto, label)
+    if not nid or not nid.startswith("user:"):
+        return False, "Only user-created tags can be renamed."
+    other = resolve(onto, new_label)
+    if other and other != nid:
+        return False, f"'{new_label}' already names another concept ({onto.nodes[other].label}). Merge instead."
+    node = onto.nodes[nid]
+    node.alt_labels.add(node.label)
+    node.label = new_label.strip()
+    _log_node(onto, nid, user)
+    if hasattr(onto, "_label_index"):
+        del onto._label_index
+    return True, f"Renamed to '{node.label}'; '{label}' kept as an alternate label."
+
+
+def set_definition(onto: Ontology, user: str, label: str, definition: str) -> tuple[bool, str]:
+    nid = resolve(onto, label)
+    if not nid or not nid.startswith("user:"):
+        return False, "Only user-created tags can be defined here."
+    onto.nodes[nid].definition = definition.strip() or None
+    _log_node(onto, nid, user)
+    return True, "Definition saved."
+
+
+def retire_tag(onto: Ontology, user: str, label: str, restore: bool = False) -> tuple[bool, str]:
+    """Hide a tag from pickers without deleting it: assignments, relations and
+    history stay. Restore reverses it."""
+    nid = resolve(onto, label)
+    if not nid or not nid.startswith("user:"):
+        return False, "Only user-created tags can be retired."
+    onto.nodes[nid].status = "active" if restore else "retired"
+    _log_node(onto, nid, user)
+    return True, ("Restored" if restore else "Retired") + f" '{onto.nodes[nid].label}'."
+
+
+def merge_tags(onto: Ontology, user: str, label: str, into_label: str) -> tuple[bool, str]:
+    """Declare two tags the same concept: an equivalent edge, the merged tag's
+    labels become alternates of the surviving one, and the merged tag is
+    retired. Assignments on either label still collocate through equivalence."""
+    a, b = resolve(onto, label), resolve(onto, into_label)
+    if not (a and b) or a == b:
+        return False, "Pick two different existing tags."
+    if not a.startswith("user:"):
+        return False, "Only a user-created tag can be merged into another."
+    dec = onto.assert_edge(a, "equivalent", b, layer=SHARED, provenance=f"user:{user}")
+    if not dec:
+        return False, f"Cannot merge: {explain(dec.violations)}"
+    _log_action(onto, user, a, "equivalent", b, "assert")
+    na, nb = onto.nodes[a], onto.nodes[b]
+    nb.alt_labels.update({na.label} | na.alt_labels)
+    na.status = "retired"
+    _log_node(onto, a, user); _log_node(onto, b, user) if b.startswith("user:") else None
+    if hasattr(onto, "_label_index"):
+        del onto._label_index
+    return True, f"'{na.label}' merged into '{nb.label}'."
 
 
 def suggest_relation(src_type, dst_type, tried: str) -> str:
@@ -355,14 +479,17 @@ def suggest_relation(src_type, dst_type, tried: str) -> str:
     return f"Between a {st} and a {dt} you can say: " + ", ".join(fits) + "."
 
 
-def vocabulary(onto: Ontology) -> pd.DataFrame:
+def vocabulary(onto: Ontology, include_retired: bool = False) -> pd.DataFrame:
     """The task vocabulary a coder applies: every user-created and task node,
-    with kind and type, sorted for a picker. FAST concepts are searched
-    separately (there are 50,000 of them)."""
+    with kind, type, definition and method, sorted for a picker. FAST concepts
+    are proposed in Guided, not listed here (there are 50,000 of them)."""
     rows = [{"node_id": n.id, "label": n.label, "kind": n.kind or "", "node_type": str(n.node_type),
-             "provenance": n.provenance}
-            for n in onto.nodes.values() if n.id.startswith("user:") or (n.id.startswith("task:") and n.id.count(":") == 2)]
-    df = pd.DataFrame(rows, columns=["node_id", "label", "kind", "node_type", "provenance"])
+             "provenance": n.provenance, "definition": n.definition or "", "status": n.status,
+             "method": n.method or ("task" if n.id.startswith("task:") else "")}
+            for n in onto.nodes.values()
+            if (n.id.startswith("user:") or (n.id.startswith("task:") and n.id.count(":") == 2))
+            and (include_retired or n.status == "active")]
+    df = pd.DataFrame(rows, columns=["node_id", "label", "kind", "node_type", "provenance", "definition", "status", "method"])
     return df.sort_values(["kind", "label"], key=lambda c: c.str.lower()).reset_index(drop=True)
 
 
