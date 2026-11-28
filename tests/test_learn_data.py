@@ -55,3 +55,8 @@ def test_message_edges_and_split():
     pairs = D.training_pairs(nodes, edges, idx, X, hard_neg_k=0)
     tr, te = D.stratified_split(pairs, 0.5, seed=0)
     assert len(tr) + len(te) == len(pairs)
+
+
+def test_active_classes_masks_rare_relations():
+    pairs = pd.DataFrame({"label": [0] * 50 + [1] * 30 + [5] * 1, "src": 0, "dst": 1, "weight": 1.0})
+    assert D.active_classes(pairs, min_support=20) == [0, 1]

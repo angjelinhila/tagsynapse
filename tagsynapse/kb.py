@@ -287,6 +287,24 @@ def log_proposals(user: str, label: str, src_type: str, kind: str | None, shown:
     pd.DataFrame(rows, columns=PROPOSAL_COLS).to_csv(path, mode="a", header=not Path(path).exists(), index=False)
 
 
+def apply_typing(props: list[dict], typed: dict[str, dict], *, min_prob: float = 0.5, max_none: float = 0.8) -> list[dict]:
+    """Let the relation model decide *how* for the candidates the anchors said
+    *where*: replace the default relation when the model is confident among
+    relations and not shouting 'no cue'. Records p_none on each proposal."""
+    out = []
+    for p in props:
+        q = dict(p)
+        t = typed.get(p["target_id"])
+        if t:
+            q["p_none"] = round(t["p_none"], 3)
+            if t["prob"] >= min_prob and t["p_none"] <= max_none:
+                q["relation"] = t["relation"]
+                q["source"] = f"{p['source']}+gnn"
+                q["score"] = round(max(p["score"], t["prob"]), 3)
+        out.append(q)
+    return sorted(out, key=lambda d: -d["score"])
+
+
 def assert_user(onto: Ontology, user: str, src_label: str, relation: str, dst_label: str,
                 src_type: str = "class", dst_type: str = "class", *, path: Path | None = None,
                 min_users: int | None = None) -> tuple[Decision, str]:

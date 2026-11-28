@@ -1835,10 +1835,11 @@ def render_tag_entry(df, row, base_key, subreddit_key, corpus_path, model,
                         anchors += [(r["predicted_control_tag"], float(r["score"]), "gnn") for _, r in gnn_preview.iterrows()]
                     props = kb.proposals(onto, raw_lab, src_type, anchors)
                     scorer = load_scorer()
-                    if scorer is not None:
+                    if scorer is not None and props:
                         try:
                             vec = model.encode([raw_lab], convert_to_numpy=True, normalize_embeddings=True)[0]
-                            props = kb.merge_proposals(props, scorer.propose(raw_lab, src_type, text_vec=vec, top_k=4))
+                            typed = scorer.type_pairs(raw_lab, [p["target_id"] for p in props], text_vec=vec)
+                            props = kb.apply_typing(props, typed)
                         except Exception as e:
                             st.caption(f"(relation model unavailable: {e})")
                     shown_props[raw_lab] = props
@@ -1846,7 +1847,8 @@ def render_tag_entry(df, row, base_key, subreddit_key, corpus_path, model,
                     if not props:
                         st.caption("no confident proposals; the tag will be created on its own (add relations later, or use the Ontologist tab).")
                         continue
-                    opts = {f"{kb.USER_RELATIONS[p['relation']]} **{p['target_label']}**  ({p['score']:.2f}, {p['source']})": p for p in props}
+                    opts = {f"{kb.USER_RELATIONS[p['relation']]} **{p['target_label']}**  ({p['score']:.2f}, {p['source']}"
+                            + (f", unsure {p['p_none']:.0%}" if p.get("p_none", 0) > 0.5 else "") + ")": p for p in props}
                     chosen = st.multiselect("Tick the ones that are true", list(opts.keys()), key=f"props_{base_key}_{raw_lab}")
                     rel_alt = st.multiselect("…or accept these as *related to* instead",
                                              [k for k in opts.keys() if k not in chosen], key=f"props_rel_{base_key}_{raw_lab}")

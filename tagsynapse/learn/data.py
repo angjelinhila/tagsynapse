@@ -106,3 +106,19 @@ def stratified_split(pairs: pd.DataFrame, holdout: float = 0.15, seed: int = 42)
         if k:
             test_mask[rng.choice(g, size=k, replace=False)] = True
     return pairs[~test_mask].reset_index(drop=True), pairs[test_mask].reset_index(drop=True)
+
+
+def active_classes(pairs: pd.DataFrame, min_support: int = 20) -> list[int]:
+    """Class indices with enough training examples to be predictable. A class
+    with one or two examples (an early user assertion) would otherwise be
+    learned as a trivial 'this target => this relation' rule."""
+    counts = pairs["label"].value_counts()
+    return sorted(int(c) for c, n in counts.items() if n >= min_support or c == CLASS_IDX["none"])
+
+
+def active_classes(pairs: pd.DataFrame, min_support: int = 20) -> list[int]:
+    """Class indices with enough training examples to be predictable. A class
+    with one or two examples (an early user assertion) would otherwise be
+    learned as a trivial 'this target => this relation' rule."""
+    counts = pairs["label"].value_counts()
+    return sorted(int(c) for c, n in counts.items() if n >= min_support or c == CLASS_IDX["none"])

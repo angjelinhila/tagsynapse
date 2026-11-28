@@ -31,6 +31,7 @@ def main():
     ap.add_argument("--holdout", type=float, default=0.15)
     ap.add_argument("--hidden", type=int, default=128)
     ap.add_argument("--out", type=int, default=64)
+    ap.add_argument("--min-support", type=int, default=20, help="examples a relation class needs before the model may predict it")
     args = ap.parse_args()
     import torch
     from tagsynapse.learn.rgcn import RelationModel, build_adjs, evaluate, train
@@ -57,10 +58,16 @@ def main():
     Xt = torch.tensor(X)
     labels = nodes["label"].astype(str).tolist()
     lex = lambda p: torch.tensor(np.vstack([lexical_pair_features(labels[s], labels[d]) for s, d in zip(p["src"], p["dst"])]))
+    active = D.active_classes(train_p, min_support=args.min_support)
+    print(f"[classes] active: {[D.CLASSES[i] for i in active]}  (others masked until they have >= {args.min_support} examples)")
+    train_p = train_p[train_p["label"].isin(active)].reset_index(drop=True)
+    test_p = test_p[test_p["label"].isin(active)].reset_index(drop=True)
     counts = np.bincount(train_p["label"], minlength=len(D.CLASSES)).astype("float32")
-    cw = torch.tensor(np.where(counts > 0, counts.sum() / (len(D.CLASSES) * np.maximum(counts, 1)), 0.0), dtype=torch.float32)
+    cw = np.where(counts > 0, counts.sum() / (len(D.CLASSES) * np.maximum(counts, 1)), 0.0)
+    cw = torch.tensor(np.minimum(cw, 10.0), dtype=torch.float32)       # no class may dominate the loss
 
     model = RelationModel(X.shape[1], args.hidden, args.out)
+    model.set_active_classes(active)
     print(f"[train] {len(train_p):,} pairs, {args.epochs} epochs")
     train(model, Xt, adjs, train_p, lex(train_p), epochs=args.epochs, class_weights=cw)
     model.eval()
@@ -79,10 +86,14 @@ def main():
         with torch.no_grad():
             probs = torch.softmax(model.pair_logits(H[s[ok]], H[d[ok]], lex(pd.DataFrame({"src": s[ok].numpy(), "dst": d[ok].numpy()}))), dim=1).numpy()
         q = q[ok.numpy()].copy()
-        q["predicted"] = [D.CLASSES[i] for i in probs.argmax(1)]
-        q["prob"] = probs.max(1).round(3)
         for ci, c in enumerate(D.CLASSES):
             q[f"p_{c}"] = probs[:, ci].round(3)
+        # FAST already asserts a relation here, so type among relations; keep p_none as the 'no cue' signal
+        rel_cols = [i for i in active if i != 0]
+        P = probs[:, rel_cols]; P = P / np.maximum(P.sum(1, keepdims=True), 1e-9)
+        q["predicted"] = [D.CLASSES[rel_cols[i]] for i in P.argmax(1)]
+        q["prob"] = P.max(1).round(3)
+        q["predicted_none_prob"] = probs[:, 0].round(3)
         q.to_csv(T / "queue_predictions.csv", index=False)
         print(f"[queue] {len(q):,} typed: " + ", ".join(f"{k} {v}" for k, v in q["predicted"].value_counts().items())
               + f"  (>=0.8 confidence: {(q['prob'] >= 0.8).sum():,})")

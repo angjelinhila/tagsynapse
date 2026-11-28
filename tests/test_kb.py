@@ -125,3 +125,13 @@ def test_merge_and_log_proposals(tmp_path, monkeypatch):
     log = pd.read_csv(tmp_path / "proposal_log.csv")
     assert len(log) == 3 and log.loc[log.target_label == "AI", "accepted"].iloc[0] == True
     assert log.loc[log.target_label == "Robotics", "accepted"].iloc[0] == False
+
+
+def test_apply_typing_replaces_relation_only_when_confident():
+    props = [{"target_id": "f1", "target_label": "AI", "target_type": "class", "relation": "is_a", "score": 0.5, "source": "controlled"},
+             {"target_id": "f2", "target_label": "Agents", "target_type": "class", "relation": "is_a", "score": 0.6, "source": "controlled"}]
+    typed = {"f1": {"relation": "aspect_of", "prob": 0.9, "p_none": 0.1},
+             "f2": {"relation": "associated", "prob": 0.9, "p_none": 0.95}}
+    out = {p["target_id"]: p for p in kb.apply_typing(props, typed)}
+    assert out["f1"]["relation"] == "aspect_of" and out["f1"]["source"] == "controlled+gnn"
+    assert out["f2"]["relation"] == "is_a" and out["f2"]["source"] == "controlled" and out["f2"]["p_none"] == 0.95

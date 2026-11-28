@@ -50,7 +50,14 @@ class RelationModel(nn.Module):
         self.l2 = RGCNLayer(hidden, out, rels)
         self.drop = nn.Dropout(dropout)
         self.head = nn.Sequential(nn.Linear(out * 4 + lex_dim, 128), nn.ReLU(), nn.Dropout(dropout), nn.Linear(128, len(CLASSES)))
+        self.register_buffer("class_mask", torch.zeros(len(CLASSES)))   # 0 = active, -1e9 = masked
         self.cfg = {"in_dim": in_dim, "hidden": hidden, "out": out, "lex_dim": lex_dim}
+
+    def set_active_classes(self, active: list[int]) -> None:
+        mask = torch.full((len(CLASSES),), -1e9)
+        mask[active] = 0.0
+        self.class_mask.copy_(mask)
+        self.cfg["active_classes"] = list(active)
 
     def encode(self, X: torch.Tensor, adjs: dict[str, torch.Tensor]) -> torch.Tensor:
         H = F.relu(self.l1(X, adjs))
@@ -63,7 +70,7 @@ class RelationModel(nn.Module):
         return self.l2.self_lin(H)
 
     def pair_logits(self, hs: torch.Tensor, hd: torch.Tensor, lex: torch.Tensor) -> torch.Tensor:
-        return self.head(torch.cat([hs, hd, (hs - hd).abs(), hs * hd, lex], dim=1))
+        return self.head(torch.cat([hs, hd, (hs - hd).abs(), hs * hd, lex], dim=1)) + self.class_mask
 
 
 def build_adjs(edges_by_rel: dict[str, tuple[np.ndarray, np.ndarray]], n: int) -> dict[str, torch.Tensor]:
