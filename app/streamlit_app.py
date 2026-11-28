@@ -2693,7 +2693,7 @@ def tab_semantic_search(
                     for i, t in found.head(15).iterrows():
                         when = pd.to_datetime(t["created_dt"]).strftime("%Y-%m") if pd.notna(t["created_dt"]) else ""
                         label = f"{t['title'][:90]}  ·  {int(t['n_comments'])} comments  ·  depth {int(t['max_depth'])}  ·  {when}"
-                        if hits is not None or t.get("n_hits", 0):
+                        if int(t.get("n_hits", 0) or 0):
                             label += f"  ·  {int(t['n_hits'])} hits"
                         with st.expander(label, expanded=False):
                             render_thread(df, t["thread_id"], subreddit_key, corpus_path, hit_row_ids=t.get("hit_row_ids", []), key_prefix=f"find{i}")
