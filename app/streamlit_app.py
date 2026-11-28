@@ -1800,7 +1800,42 @@ def render_tag_entry(df, row, base_key, subreddit_key, corpus_path, model,
                     if len(replies) > 5:
                         st.caption(f"… and {len(replies)-5} more")
 
-        tab_guided, tab_onto = st.tabs(["Guided: the system integrates your tags", "Ontologist: you create the relations"])
+        tab_apply, tab_guided, tab_onto = st.tabs(["Apply existing tags", "Guided: the system integrates your tags", "Ontologist: you create the relations"])
+
+        # ================= Apply existing =================
+        with tab_apply:
+            if onto is None:
+                st.caption("Vocabulary not available until the ontology is built.")
+            else:
+                vocab = kb.vocabulary(onto)
+                existing = set(get_tags_for_doc(subreddit_key, corpus_path, int(row["row_id"])))
+                if vocab.empty:
+                    st.caption("No task vocabulary yet. Create tags in Guided or Ontologist; they appear here for everyone to reuse.")
+                else:
+                    kinds_present = [k for k in ["topic", "actor", "stance", "frame", "discursive_role", "event", ""] if (vocab["kind"] == k).any()]
+                    kind_filter = st.multiselect("Show kinds", kinds_present, default=kinds_present,
+                                                 format_func=lambda k: k or "(no kind)", key=f"apply_kinds_{base_key}")
+                    pool = vocab[vocab["kind"].isin(kind_filter)]
+                    labels = [f"{r.label}  ·  {r.kind or 'no kind'}" for r in pool.itertuples()]
+                    chosen = st.multiselect("Tags from the task vocabulary", labels, key=f"apply_pick_{base_key}",
+                                            help="Type to filter. These are tags you or your collaborators already created.")
+                    picked = [c.split("  ·  ")[0] for c in chosen]
+                fq = st.text_input("Or a FAST heading (type to search)", key=f"apply_fast_q_{base_key}", placeholder="e.g. Artificial intelligence--Social aspects")
+                fast_pick = []
+                if fq.strip():
+                    hits = kb.search_fast(onto, fq)
+                    if hits:
+                        fast_pick = st.multiselect("FAST matches", hits, key=f"apply_fast_pick_{base_key}")
+                    else:
+                        st.caption("No FAST heading matches that text.")
+                to_apply = [t for t in (picked if not vocab.empty else []) + fast_pick if t not in existing]
+                if existing:
+                    st.caption("Already on this unit: " + ", ".join(sorted(existing)))
+                if st.button("Apply tag(s)", key=f"apply_btn_{base_key}", disabled=not to_apply):
+                    ok, msg = add_tags_to_doc(subreddit_key, corpus_path, row, ", ".join(to_apply), "")
+                    (st.success if ok else st.warning)(msg)
+                    if ok:
+                        st.caption("Applied existing concepts only; nothing new was created in the ontology.")
 
         # ================= Guided =================
         with tab_guided:

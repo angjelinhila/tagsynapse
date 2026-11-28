@@ -326,6 +326,9 @@ def assert_user(onto: Ontology, user: str, src_label: str, relation: str, dst_la
                + (". Added to the shared graph." if promoted else f". Recorded in your view; shared once {min_users} users agree."))
     else:
         msg = f"Not added: {explain(dec.violations)}."
+        hint = suggest_relation(onto.nodes[src].node_type, onto.nodes[dst].node_type, relation)
+        if hint:
+            msg += " " + hint
 
     row = {"timestamp": datetime.now(timezone.utc).isoformat(), "user": user, "src_label": onto.nodes[src].label,
            "relation": relation, "dst_label": onto.nodes[dst].label, "src_type": str(onto.nodes[src].node_type),
@@ -334,6 +337,50 @@ def assert_user(onto: Ontology, user: str, src_label: str, relation: str, dst_la
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     pd.DataFrame([row], columns=ASSERTION_COLS).to_csv(path, mode="a", header=not Path(path).exists(), index=False)
     return dec, msg
+
+
+def suggest_relation(src_type, dst_type, tried: str) -> str:
+    """A one-line hint when a relation was refused on type grounds: which
+    relations fit these two node types."""
+    st, dt = str(src_type), str(dst_type)
+    fits = []
+    for rel in ("is_a", "instance_of", "part_of", "aspect_of", "member_of", "associated", "equivalent"):
+        sp = R.RELATIONS[rel]
+        if NodeType(st) in sp.domain and NodeType(dt) in sp.range and (not sp.same_type or st == dt) and rel != tried:
+            if rel in ("is_a", "has_subclass") and (st != "class" or dt != "class"):
+                continue
+            fits.append(USER_RELATIONS[rel])
+    if not fits:
+        return ""
+    return f"Between a {st} and a {dt} you can say: " + ", ".join(fits) + "."
+
+
+def vocabulary(onto: Ontology) -> pd.DataFrame:
+    """The task vocabulary a coder applies: every user-created and task node,
+    with kind and type, sorted for a picker. FAST concepts are searched
+    separately (there are 50,000 of them)."""
+    rows = [{"node_id": n.id, "label": n.label, "kind": n.kind or "", "node_type": str(n.node_type),
+             "provenance": n.provenance}
+            for n in onto.nodes.values() if n.id.startswith("user:") or (n.id.startswith("task:") and n.id.count(":") == 2)]
+    df = pd.DataFrame(rows, columns=["node_id", "label", "kind", "node_type", "provenance"])
+    return df.sort_values(["kind", "label"], key=lambda c: c.str.lower()).reset_index(drop=True)
+
+
+def search_fast(onto: Ontology, query: str, limit: int = 20) -> list[str]:
+    """Case-insensitive substring search over FAST preferred and alternate labels."""
+    q = query.strip().lower()
+    if len(q) < 2:
+        return []
+    hits = []
+    for n in onto.nodes.values():
+        if n.provenance != "fast":
+            continue
+        if q in n.label.lower() or any(q in a.lower() for a in n.alt_labels):
+            hits.append(n.label)
+            if len(hits) >= limit * 3:
+                break
+    hits.sort(key=lambda l: (not l.lower().startswith(q), len(l)))
+    return hits[:limit]
 
 
 def edges_for_expansion(onto: Ontology, user: str | None = None) -> pd.DataFrame:

@@ -3,7 +3,7 @@
 GUIDE_MD = """
 #### How to tag
 
-Open a result and expand **Add tags**. Type one or more tags in your own words, separated by commas. That alone creates the tag and attaches it to the unit. Everything else is optional, and there are two ways to do it:
+Open a result and expand **Add tags**. The panel opens on **Apply existing tags**: pick from the task vocabulary your team has already built, or search a FAST heading, and apply. Create a new tag only when nothing in the vocabulary says what you mean. When you do, type it in your own words, separated by commas, and choose one of two ways to integrate it:
 
 **Guided: the system integrates your tags.** It looks at what you typed, tells you if it already exists under another label, and proposes where it fits: a few existing concepts, each with a suggested relation and a confidence. Tick the ones that are true, skip the rest. One tag can take several relations (*deep learning* is a kind of *machine learning* and is also related to *neural networks*). Every accept and skip is recorded; that is how the system learns what you mean.
 
@@ -17,7 +17,7 @@ Either way, every relation goes through a consistency check before it lands. If 
 **is an instance of**: one specific thing belonging to a kind. *GPT-4* is an instance of *large language models*. Instances cannot have kinds beneath them.
 **is part of**: a component. *Attention head* is part of *transformer*. A part is not a kind of the whole and inherits nothing from it.
 **is an aspect of**: a facet of a topic. *AI ethics* is an aspect of *artificial intelligence*.
-**is a member of**: a person or thing belonging to a group or organisation. *Sam Altman* is a member of *OpenAI*.
+**is a member of**: a specific person or thing belonging to a group or organisation. *Sam Altman* is a member of *OpenAI*. It joins one individual to another and is never used for topics; a topic under a broader topic *is a kind of* it.
 **is related to**: associated, with no claim about hierarchy. Use this when two concepts belong together but neither is a kind or part of the other.
 **means the same as**: the same concept under another label (*ML* and *machine learning*). Use this only for genuine synonyms and spelling variants, never for near neighbours.
 

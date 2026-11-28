@@ -135,3 +135,18 @@ def test_apply_typing_replaces_relation_only_when_confident():
     out = {p["target_id"]: p for p in kb.apply_typing(props, typed)}
     assert out["f1"]["relation"] == "aspect_of" and out["f1"]["source"] == "controlled+gnn"
     assert out["f2"]["relation"] == "is_a" and out["f2"]["source"] == "controlled" and out["f2"]["p_none"] == 0.95
+
+
+def test_vocabulary_search_and_hint(tmp_path):
+    o = _onto(tmp_path)
+    kb.create_tag(o, "a", "AI Replacement of Human Relationships", "topic")
+    kb.create_tag(o, "a", "doomer", "stance")
+    v = kb.vocabulary(o)
+    assert set(v["label"]) >= {"AI Replacement of Human Relationships", "doomer", "counter-claim"}
+    assert "Artificial intelligence" not in set(v["label"])
+    assert set(kb.search_fast(o, "intellig")) == {"Artificial intelligence", "Intelligent agents"}
+    assert kb.search_fast(o, "software agents") == ["Intelligent agents"]
+    hint = kb.suggest_relation("class", "class", "member_of")
+    assert "is a kind of" in hint and "is a member of" not in hint
+    dec, msg = kb.assert_user(o, "a", "AI Replacement of Human Relationships", "member_of", "Artificial intelligence")
+    assert not dec and "you can say" in msg
