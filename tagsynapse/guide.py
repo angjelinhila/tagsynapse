@@ -33,6 +33,10 @@ The **Vocabulary** tab is where a team writes its codebook before coding: define
 
 A tag is a **class** (a kind; there can be many of them: *transformers*, *skeptical*), an **individual** (one specific thing: *GPT-4*, *OpenAI*), or an **event** (one happening: *the OpenAI board crisis*). The test: can there be *a kind of* this? If yes, class. If not, individual or event.
 
+#### Threads
+
+In the threads corpus, search results can be shown as **threads**: reply trees ranked by their matching units, with hits marked. Open one and the tree is the working surface. Tick a unit to open its tagging panel; tick several and apply tags to all of them, as units, as a **subtree** (the unit and everything beneath it) or as the whole **thread**; tick exactly two and code the **relation** between them: disputes, supports, elaborates, asks, restates, concedes. These relations are how a counter-claim is recorded: not as a tag on a comment, but as a dispute pointing at the claim it answers. **Open a thread** in the search tab finds a thread by title.
+
 #### Thread context
 
 In the threads corpus a unit is a submission or a comment inside a reply tree, and who replied to whom is part of the meaning. The **In this thread** panel shows the unit's parent and its direct replies, with their tags, so a *counter-claim* can be read against the *claim* it answers. In **Browse by tags** you can also pull in the parents or replies of matched units.

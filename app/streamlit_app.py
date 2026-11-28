@@ -35,6 +35,7 @@ from sklearn.metrics.pairwise import cosine_similarity
 from tagsynapse import config, store
 from tagsynapse import kb
 from tagsynapse import coding
+from tagsynapse import discourse
 from tagsynapse import task_ontology as _T
 from tagsynapse import schema as _S
 kb.T = _T
@@ -115,6 +116,7 @@ def add_tags_to_doc(
     row: pd.Series,
     tag_text: str,
     parent_tag_text: str | None = None,
+    carrier: str = "unit",
 ):
     tags_df = load_user_tags()
     assign_df = load_tag_assignments()
@@ -182,6 +184,7 @@ def add_tags_to_doc(
                             "tag_label": label,
                             "user": st.session_state.get("user_id", "anonymous"),
                             "timestamp": pd.Timestamp.utcnow().isoformat(),
+                            "carrier": carrier,
                         }]
                     ),
                 ],
@@ -2192,6 +2195,9 @@ def tab_coding(df: pd.DataFrame, subreddit_key: str, corpus_path: str, onto):
     if table.empty:
         st.info("No tags on this corpus yet.")
         return
+    if _is_thread_corpus(df) and "carrier" in table.columns and (table["carrier"] != "unit").any():
+        if st.checkbox("Count subtree and thread codes for every unit beneath them", value=True, key="cod_carriers"):
+            table = discourse.expand_subtree_assignments(table, df)
 
     f1, f2, f3, f4 = st.columns(4)
     users = sorted(table["user"].dropna().unique())
@@ -2261,24 +2267,42 @@ def tab_coding(df: pd.DataFrame, subreddit_key: str, corpus_path: str, onto):
                 _show_units(df, rows, subreddit_key, corpus_path)
 
     if _is_thread_corpus(df):
-        st.markdown("#### Reply structure")
-        st.caption("A unit tagged X whose direct reply is tagged Y (claim answered by counter-claim).")
-        r1, r2 = st.columns(2)
-        tp = r1.multiselect("Parent tagged…", all_tags, key="cod_rp")
-        tc = r2.multiselect("…and the reply tagged", all_tags, key="cod_rc")
-        if tp and tc:
-            P = coding.expand_tags(onto, tp, resolve=kb.resolve) if expand_hier else set(tp)
-            C = coding.expand_tags(onto, tc, resolve=kb.resolve) if expand_hier else set(tc)
-            pairs = coding.reply_pairs(view, df, P, C)
+        st.markdown("#### Discourse relations")
+        st.caption("Relations coded between units in the thread view (disputes, supports, elaborates, asks, restates, concedes).")
+        edges = discourse.current_edges()
+        edges = edges[(edges["subreddit_key"] == subreddit_key) & (edges["corpus_path"] == corpus_path)] if not edges.empty else edges
+        if edges.empty:
+            st.caption("None yet. Open a thread (results as threads), tick two units, and code the relation between them.")
+        else:
+            st.caption("Coded: " + ", ".join(f"{k} {v}" for k, v in edges["relation"].value_counts().items()))
+            d1, d2, d3 = st.columns([1, 2, 2])
+            rel_f = d1.selectbox("Relation", ["(any)"] + list(_T.SCHEMA.discourse_relations), key="cod_rel")
+            src_t = d2.multiselect("Source unit tagged…", all_tags, key="cod_src_tags")
+            dst_t = d3.multiselect("…target unit tagged", all_tags, key="cod_dst_tags")
+            S_ = coding.expand_tags(onto, src_t, resolve=kb.resolve) if (expand_hier and src_t) else set(src_t)
+            T_ = coding.expand_tags(onto, dst_t, resolve=kb.resolve) if (expand_hier and dst_t) else set(dst_t)
+            pairs = discourse.coded_pairs(edges, view, None if rel_f == "(any)" else rel_f, S_, T_)
             if pairs.empty:
-                st.info("No such reply pairs yet.")
+                st.info("No coded pairs match.")
             else:
-                st.write(f"**{len(pairs):,}** reply pair(s)")
+                st.write(f"**{len(pairs):,}** coded pair(s)")
                 st.dataframe(pairs, use_container_width=True, hide_index=True)
+                st.download_button("Download pairs (CSV)", pairs.to_csv(index=False).encode(), "discourse_pairs.csv", key="cod_dl_pairs")
                 for _, pr in pairs.head(10).iterrows():
                     with st.container(border=True):
-                        st.markdown("**Parent** · " + _unit_line(df[df.row_id == pr.parent_row_id].iloc[0], subreddit_key, corpus_path, 300))
-                        st.markdown("**Reply** · " + _unit_line(df[df.row_id == pr.child_row_id].iloc[0], subreddit_key, corpus_path, 300))
+                        st.markdown(f"**{pr.relation}**  ·  {pr.user}")
+                        st.markdown("source · " + _unit_line(df[df.row_id == pr.src_row_id].iloc[0], subreddit_key, corpus_path, 300))
+                        st.markdown("target · " + _unit_line(df[df.row_id == pr.dst_row_id].iloc[0], subreddit_key, corpus_path, 300))
+        with st.expander("Reply-structure heuristic (tags on parent and direct reply, no coded relation needed)", expanded=False):
+            r1, r2 = st.columns(2)
+            tp = r1.multiselect("Parent tagged…", all_tags, key="cod_rp")
+            tc = r2.multiselect("…and the reply tagged", all_tags, key="cod_rc")
+            if tp and tc:
+                P = coding.expand_tags(onto, tp, resolve=kb.resolve) if expand_hier else set(tp)
+                C = coding.expand_tags(onto, tc, resolve=kb.resolve) if expand_hier else set(tc)
+                pairs = coding.reply_pairs(view, df, P, C)
+                st.write(f"**{len(pairs):,}** reply pair(s)")
+                st.dataframe(pairs, use_container_width=True, hide_index=True)
 
     with st.expander("Full coding table", expanded=False):
         show_cols = [c for c in ["row_id", "tag_label", "kind", "user", "timestamp", "thread_id", "author", "type", "depth", "created_dt"] if c in view.columns]
@@ -2466,6 +2490,120 @@ def tab_vocabulary(onto, df, subreddit_key, corpus_path):
                     ok, msg = kb.retire_tag(onto, who, target, restore=True); (st.success if ok else st.warning)(msg)
 
 
+# ---------------------------------------------------------------------------
+# Thread view: the reply tree as the working surface
+# ---------------------------------------------------------------------------
+def render_thread(df, thread_id, subreddit_key, corpus_path, hit_row_ids=None, key_prefix="th"):
+    """Collapsible reply tree with inline codes; select units, then code them
+    (unit, subtree or thread) or code a relation between two of them."""
+    hit_row_ids = set(hit_row_ids or [])
+    onto = load_kb() if config.ONTOLOGY_NODES_PATH.exists() else None
+    who = st.session_state.get("user_id", "anonymous")
+    tree = discourse.thread_tree(df, thread_id)
+    if not tree:
+        st.caption("Thread not found in this corpus.")
+        return
+    by_id = df.set_index("row_id")
+    edges = discourse.edges_for_thread(df, thread_id, subreddit_key, corpus_path)
+    rel_out = {}
+    for e in edges.itertuples(index=False):
+        rel_out.setdefault(int(e.src_row_id), []).append(f"{e.relation} → {int(e.dst_row_id)}")
+    root = by_id.loc[tree[0][0]]
+    st.markdown(f"**{root.get('title', thread_id)}**  ·  {len(tree)} units  ·  {int(root.get('n_live_descendants', len(tree)-1))} comments"
+                + (f"  ·  {len(hit_row_ids)} hits" if hit_row_ids else ""))
+    sel_key = f"{key_prefix}_sel_{thread_id}"
+    selected = set(st.session_state.get(sel_key, []))
+    max_depth = st.slider("Show depth up to", 1, max(1, max(d for _, d in tree)), min(4, max(1, max(d for _, d in tree))), key=f"{key_prefix}_depth_{thread_id}")
+    new_sel = []
+    for rid, depth in tree:
+        if depth > max_depth:
+            continue
+        r = by_id.loc[rid]
+        tags = get_tags_for_doc(subreddit_key, corpus_path, int(rid))
+        marker = "●" if rid in hit_row_ids else "○"
+        indent = "&nbsp;" * 6 * depth
+        txt = str(r.get("text", "")).replace("\n", " ")
+        short = txt[:260] + ("…" if len(txt) > 260 else "")
+        cols = st.columns([0.06, 0.94])
+        chk = cols[0].checkbox("", value=rid in selected, key=f"{key_prefix}_chk_{thread_id}_{rid}", label_visibility="collapsed")
+        if chk:
+            new_sel.append(int(rid))
+        head = f"{indent}{marker} `{rid}` **{r.get('author', '[unknown]')}**" + (" 📄" if r.get("type") == "submission" else f" d{depth}")
+        if tags:
+            head += "  ·  " + ", ".join(f"`{t}`" for t in tags)
+        if rid in rel_out:
+            head += "  ·  " + "; ".join(rel_out[rid])
+        cols[1].markdown(head, unsafe_allow_html=True)
+        cols[1].markdown(f"{indent}{short}", unsafe_allow_html=True)
+        if len(txt) > 260:
+            with cols[1].expander("full text", expanded=False):
+                st.write(txt)
+    st.session_state[sel_key] = new_sel
+    if not new_sel:
+        st.caption("Tick one unit to open its tagging panel, several to code them together, two to code a relation.")
+        return
+
+    st.markdown("---")
+    if onto is not None:
+        vocab = kb.vocabulary(onto)
+        c1, c2, c3 = st.columns([2, 1, 1])
+        labels = [f"{v.label}  ·  {v.kind or 'no kind'}" for v in vocab.itertuples()] if not vocab.empty else []
+        picked = c1.multiselect("Apply tags to the selected units", labels, key=f"{key_prefix}_apply_{thread_id}")
+        carrier_opts = ["unit"]
+        if any(by_id.loc[rid].get("type") == "submission" for rid in new_sel):
+            carrier_opts.append("thread")
+        if any(discourse.descendants(df, rid) for rid in new_sel):
+            carrier_opts.append("subtree")
+        carrier = c2.radio("as", carrier_opts, horizontal=True, key=f"{key_prefix}_carrier_{thread_id}",
+                           help="unit: each selected unit · subtree: the unit and everything beneath it · thread: the whole thread")
+        if c3.button("Apply", key=f"{key_prefix}_applybtn_{thread_id}", disabled=not picked):
+            tag_labels = [p.split("  ·  ")[0] for p in picked]
+            n_ok = 0
+            for rid in new_sel:
+                row = by_id.loc[rid].copy(); row["row_id"] = rid
+                existing = get_tags_for_doc(subreddit_key, corpus_path, int(rid))
+                allowed, problems = kb.check_assignment(onto, tag_labels, existing)
+                for pmsg in problems:
+                    st.warning(f"unit {rid}: {pmsg}")
+                if allowed:
+                    ok, msg = add_tags_to_doc(subreddit_key, corpus_path, row, ", ".join(allowed), "", carrier=carrier)
+                    n_ok += int(ok)
+            st.success(f"Applied to {n_ok} unit(s) as {carrier}.")
+    if len(new_sel) == 2:
+        a, b = new_sel
+        allowed_rels = list(_T.SCHEMA.discourse_relations)
+        r1, r2, r3 = st.columns([1, 2, 1])
+        direction = r1.radio("Direction", [f"{a} → {b}", f"{b} → {a}"], key=f"{key_prefix}_dir_{thread_id}",
+                             help="source → target: the source replies to, or comments on, the target")
+        rel = r2.selectbox("Relation", allowed_rels, format_func=lambda x: f"{x}: {discourse.RELATION_HELP.get(x, '')}",
+                           key=f"{key_prefix}_rel_{thread_id}")
+        if r3.button("Code relation", key=f"{key_prefix}_relbtn_{thread_id}"):
+            src, dst = (a, b) if direction.startswith(str(a)) else (b, a)
+            ok, msg = discourse.code_relation(who, subreddit_key, corpus_path, src, dst, rel, allowed_rels)
+            (st.success if ok else st.warning)(msg)
+    if len(new_sel) == 1:
+        rid = new_sel[0]
+        row = by_id.loc[rid].copy(); row["row_id"] = rid
+        st.markdown(f"Full tagging panel for unit `{rid}`:")
+        render_tag_entry(df, row, f"{key_prefix}_{thread_id}_{rid}", subreddit_key, corpus_path,
+                         st.session_state.get("_model"), *st.session_state.get("_suggest_ctx", (None, None, None, None, None)), load_gnn_predictions())
+
+
+def render_thread_results(df, rows, subreddit_key, corpus_path):
+    """Thread-mode results: rank threads from unit hits, open each as a tree."""
+    agg = st.radio("Rank threads by", ["sum_top3", "max", "mean"], horizontal=True, key="thread_agg",
+                   help="sum_top3 rewards several relevant turns; max finds the single best unit; mean penalises long threads")
+    ranked = discourse.rank_threads(rows, df, agg=agg)
+    if ranked.empty:
+        st.info("No threads.")
+        return
+    st.caption(f"{len(ranked)} threads from {len(rows)} matching units.")
+    for i, t in ranked.head(25).iterrows():
+        when = t["created_dt"].strftime("%Y-%m") if pd.notna(t["created_dt"]) else ""
+        with st.expander(f"#{i+1} · {t['title'][:90]}  ·  {t['n_hits']} hits / {t['n_units']} units  ·  score {t['score']:.2f}  ·  {when}", expanded=(i == 0)):
+            render_thread(df, t["thread_id"], subreddit_key, corpus_path, hit_row_ids=t["hit_row_ids"], key_prefix=f"res{i}")
+
+
 def tab_semantic_search(
     df: pd.DataFrame,
     model,
@@ -2493,6 +2631,20 @@ def tab_semantic_search(
 
     user_tags_suggest_df = load_user_tags_for_suggestions()
     user_tag_labels, user_tag_emb = build_user_tag_embedding_index(user_tags_suggest_df, model)
+
+    if _is_thread_corpus(df):
+        with st.expander("Open a thread", expanded=False):
+            threads_df = df[df["type"] == "submission"][["thread_id", "title", "created_dt", "n_live_descendants"]].copy()
+            q_thread = st.text_input("Find a thread by title", key=f"thread_find_{subreddit_key}", placeholder="type part of a title")
+            if q_thread.strip():
+                threads_df = threads_df[threads_df["title"].astype(str).str.contains(q_thread.strip(), case=False, na=False)]
+            threads_df = threads_df.sort_values("n_live_descendants", ascending=False).head(30)
+            opts = {f"{t.title[:80]}  ·  {int(t.n_live_descendants)} comments": t.thread_id for t in threads_df.itertuples()}
+            pick = st.selectbox("Thread", ["(choose)"] + list(opts.keys()), key=f"thread_pick_{subreddit_key}")
+            if pick != "(choose)":
+                st.session_state["_model"] = model
+                st.session_state["_suggest_ctx"] = (user_tags_suggest_df, user_tag_labels, user_tag_emb, vocab_df, vocab_emb)
+                render_thread(df, opts[pick], subreddit_key, corpus_path, key_prefix="browse")
 
     with st.expander("Browse by tags", expanded=False):
         available_tags = set()
@@ -2930,6 +3082,15 @@ def tab_semantic_search(
     if not rows:
         st.warning("No results after applying filters/mode.")
         return
+
+    if _is_thread_corpus(df):
+        st.session_state["_model"] = model
+        st.session_state["_suggest_ctx"] = (user_tags_suggest_df, user_tag_labels, user_tag_emb, vocab_df, vocab_emb)
+        view_as = st.radio("Show results as", ["threads", "units"], horizontal=True, key=f"view_as_{subreddit_key}",
+                           help="threads: ranked reply trees with hits marked, coded in place · units: one result per comment or submission")
+        if view_as == "threads":
+            render_thread_results(df, rows, subreddit_key, corpus_path)
+            return
 
     try:
         st.session_state["last_search_ids"] = [int(r[3]["row_id"]) for r in rows]

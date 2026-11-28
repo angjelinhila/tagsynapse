@@ -194,7 +194,9 @@ snapshots are recorded over time, is all in **[`docs/EVALUATION.md`](docs/EVALUA
 - [x] Typed ontology (`is_a` / `instance_of` / `part_of` / `member_of` / `aspect_of` / `has_version`) with formal properties, inheritance, reachability, overlay→shared promotion, and the constraint checker `Q` — `tagsynapse/ontology.py`, `constraints.py`, `docs/ONTOLOGY.md`
 - [ ] Identity module: normalization, near-string, synonymy-by-substitutability; polysemy detection from usage
 - [x] FAST import into the typed ontology by rule (subdivisions → `aspect_of`, qualifiers/related → `associated`, head-noun → `is_a`, rest `broader_unclassified`) — `tagging/import_fast_ontology.py`
-- [ ] App: proposals UI over the typed layer (system proposes placement, user confirms or overrules into their overlay)
+- [x] App: Guided / Ontologist / Apply-existing tagging; Vocabulary tab with schema controls, definitions, revision; Ontology and Coding tabs
+- [x] Thread view: results as ranked reply trees; unit, subtree and thread carriers; coded discourse relations (disputes, supports, elaborates, asks, restates, concedes) — `tagsynapse/discourse.py`
+- [ ] Scaling: bulk neighbour proposals, per-code active learning, structural priors (TASK_SCHEMA.md §5)
 
 ---
 
