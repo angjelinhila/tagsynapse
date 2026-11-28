@@ -17,7 +17,7 @@ import pandas as pd
 from . import config
 
 USER_TAG_COLS = ["tag_id", "tag_label", "parent_tag_label"]
-ASSIGN_COLS = ["subreddit_key", "corpus_path", "doc_id", "row_id", "tag_label", "user", "timestamp"]
+ASSIGN_COLS = ["subreddit_key", "corpus_path", "doc_id", "row_id", "tag_label", "user", "timestamp", "carrier"]
 CANON_COLS = ["original_label", "canonical_label", "similarity", "subreddit_key", "corpus_path", "row_id", "timestamp"]
 
 
@@ -51,9 +51,10 @@ def load_tag_assignments(path: Path = None) -> pd.DataFrame:
         df = pd.read_csv(path)
     else:
         df = pd.DataFrame(columns=ASSIGN_COLS)
-    for col in ("user", "timestamp"):          # files written before provenance was recorded
+    for col in ("user", "timestamp", "carrier"):   # files written before provenance / carriers were recorded
         if col not in df.columns:
-            df[col] = "anonymous" if col == "user" else ""
+            df[col] = {"user": "anonymous", "timestamp": "", "carrier": "unit"}[col]
+    df["carrier"] = df["carrier"].fillna("unit").replace("", "unit")
     if not df.empty:
         df["subreddit_key"] = df["subreddit_key"].astype(str)
         df["corpus_path"] = df["corpus_path"].astype(str)
