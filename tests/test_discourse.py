@@ -66,3 +66,24 @@ def test_subtree_assignments_expand_for_counting(corpus):
     assert set(inherited.loc[inherited["tag_label"] == "labour", "row_id"]) == {2, 3}
     assert set(inherited.loc[inherited["tag_label"] == "AI debate", "row_id"]) == {1, 2, 3, 4}
     assert (x[~x["inherited"]]["tag_label"] == "risk").sum() == 1
+
+
+def test_thread_catalog_and_finder(corpus):
+    corpus = corpus.copy()
+    corpus["depth"] = [0, 1, 2, 3, 1, 0, 1]; corpus["author"] = ["a", "b", "c", "b", "d", "a", "e"]; corpus["sim_ai"] = 0.5
+    cat = D.thread_catalog(corpus)
+    t1 = cat[cat.thread_id == "t1"].iloc[0]
+    assert t1.n_units == 5 and t1.n_comments == 4 and t1.max_depth == 3 and t1.n_authors == 4 and t1.title == "Root post"
+    hits = [(1, 1, 0.9, corpus.iloc[1]), (2, 3, 0.8, corpus.iloc[3]), (3, 6, 0.85, corpus.iloc[6])]
+    f = D.find_threads(cat, corpus, hits, min_hits=2)
+    assert f["thread_id"].tolist() == ["t1"]
+    f = D.find_threads(cat, corpus, hits, min_hits=1, sort="recency")
+    assert f["thread_id"].tolist() == ["t2", "t1"]
+    import datetime as dt
+    f = D.find_threads(cat, corpus, hits, date_range=(dt.date(2023, 1, 15), dt.date(2023, 12, 31)))
+    assert f["thread_id"].tolist() == ["t2"]
+    f = D.find_threads(cat, corpus, None, min_depth=2)
+    assert f["thread_id"].tolist() == ["t1"]
+    assign = pd.DataFrame([(6, "alignment")], columns=["row_id", "tag_label"])
+    f = D.find_threads(cat, corpus, None, must_tags={"alignment"}, assign_table=assign)
+    assert f["thread_id"].tolist() == ["t2"]

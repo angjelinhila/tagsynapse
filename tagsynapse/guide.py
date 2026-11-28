@@ -35,7 +35,7 @@ A tag is a **class** (a kind; there can be many of them: *transformers*, *skepti
 
 #### Threads
 
-In the threads corpus, search results can be shown as **threads**: reply trees ranked by their matching units, with hits marked. Open one and the tree is the working surface. Tick a unit to open its tagging panel; tick several and apply tags to all of them, as units, as a **subtree** (the unit and everything beneath it) or as the whole **thread**; tick exactly two and code the **relation** between them: disputes, supports, elaborates, asks, restates, concedes. These relations are how a counter-claim is recorded: not as a tag on a comment, but as a dispute pointing at the claim it answers. **Open a thread** in the search tab finds a thread by title.
+In the threads corpus, search results can be shown as **threads**: reply trees ranked by their matching units, with hits marked. Open one and the tree is the working surface. Tick a unit to open its tagging panel; tick several and apply tags to all of them, as units, as a **subtree** (the unit and everything beneath it) or as the whole **thread**; tick exactly two and code the **relation** between them: disputes, supports, elaborates, asks, restates, concedes. These relations are how a counter-claim is recorded: not as a tag on a comment, but as a dispute pointing at the claim it answers. **Find threads** in the search tab finds threads by topic (dense or BM25, aggregated per thread), time range, size, depth, number of authors and tags coded anywhere in the thread. Minimum matching units and the ranking rule set the balance between recall and precision.
 
 #### Thread context
 

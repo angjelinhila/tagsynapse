@@ -2633,18 +2633,70 @@ def tab_semantic_search(
     user_tag_labels, user_tag_emb = build_user_tag_embedding_index(user_tags_suggest_df, model)
 
     if _is_thread_corpus(df):
-        with st.expander("Open a thread", expanded=False):
-            threads_df = df[df["type"] == "submission"][["thread_id", "title", "created_dt", "n_live_descendants"]].copy()
-            q_thread = st.text_input("Find a thread by title", key=f"thread_find_{subreddit_key}", placeholder="type part of a title")
-            if q_thread.strip():
-                threads_df = threads_df[threads_df["title"].astype(str).str.contains(q_thread.strip(), case=False, na=False)]
-            threads_df = threads_df.sort_values("n_live_descendants", ascending=False).head(30)
-            opts = {f"{t.title[:80]}  ·  {int(t.n_live_descendants)} comments": t.thread_id for t in threads_df.itertuples()}
-            pick = st.selectbox("Thread", ["(choose)"] + list(opts.keys()), key=f"thread_pick_{subreddit_key}")
-            if pick != "(choose)":
-                st.session_state["_model"] = model
-                st.session_state["_suggest_ctx"] = (user_tags_suggest_df, user_tag_labels, user_tag_emb, vocab_df, vocab_emb)
-                render_thread(df, opts[pick], subreddit_key, corpus_path, key_prefix="browse")
+        with st.expander("Find threads", expanded=False):
+            st.caption("Describe the topic, bound the time, require structure or tags. Minimum hits and the ranking rule trade recall against precision.")
+            fq1, fq2 = st.columns([3, 1])
+            f_query = fq1.text_input("Topic", key=f"tf_q_{subreddit_key}", placeholder="e.g. alignment is unsolvable; job losses from automation")
+            f_mode = fq2.selectbox("via", ["Dense (FAISS)", "BM25"], key=f"tf_mode_{subreddit_key}")
+            d_min_all, d_max_all = df["created_dt"].min().date(), df["created_dt"].max().date()
+            f_dates = st.slider("Time range", min_value=d_min_all, max_value=d_max_all, value=(d_min_all, d_max_all),
+                                format="MMM YYYY", key=f"tf_dates_{subreddit_key}")
+            s1, s2, s3, s4 = st.columns(4)
+            f_minc = s1.number_input("min comments", 0, 200, 3, key=f"tf_minc_{subreddit_key}")
+            f_maxc = s2.number_input("max comments (0 = any)", 0, 2000, 0, key=f"tf_maxc_{subreddit_key}")
+            f_mind = s3.number_input("min depth", 0, 50, 0, key=f"tf_mind_{subreddit_key}")
+            f_mina = s4.number_input("min authors", 0, 200, 0, key=f"tf_mina_{subreddit_key}")
+            p1, p2, p3 = st.columns(3)
+            f_minhits = p1.slider("min matching units in thread", 1, 10, 1, key=f"tf_minhits_{subreddit_key}",
+                                  help="1 = any thread with a matching unit (recall); 3+ = the topic recurs (precision)")
+            f_agg = p2.selectbox("rank threads by", ["sum_top3", "max", "mean"], key=f"tf_agg_{subreddit_key}")
+            f_sort = p3.selectbox("sort", ["relevance", "comments", "depth", "recency", "oldest"], key=f"tf_sort_{subreddit_key}")
+            assign_all = load_tag_assignments()
+            assign_here = assign_all[(assign_all["subreddit_key"] == subreddit_key) & (assign_all["corpus_path"] == corpus_path)]
+            tag_opts = sorted(assign_here["tag_label"].unique()) if not assign_here.empty else []
+            f_tags = st.multiselect("Thread must contain a unit tagged…", tag_opts, key=f"tf_tags_{subreddit_key}")
+            f_title = st.text_input("Title contains (optional)", key=f"tf_title_{subreddit_key}")
+            f_k = st.slider("units to retrieve for the topic", 50, 1000, 300, step=50, key=f"tf_k_{subreddit_key}",
+                            help="more units reach more threads (recall) at the cost of weaker matches")
+            if st.button("Find", key=f"tf_go_{subreddit_key}"):
+                hits = None
+                if f_query.strip():
+                    hits = []
+                    if f_mode.startswith("Dense"):
+                        q_vec = embed_query(model, f_query.strip())
+                        idxs, dists = faiss_search(q_vec, k=int(f_k))
+                        for rank, (ix, dd) in enumerate(zip(idxs, dists), start=1):
+                            if 0 <= int(ix) < len(df):
+                                hits.append((rank, int(ix), float(dd), df.iloc[int(ix)]))
+                    else:
+                        for rank, (ix, sc) in enumerate(bm25_search(f_query.strip(), bm25_index, k=int(f_k)), start=1):
+                            hits.append((rank, int(ix), float(sc), df.iloc[int(ix)]))
+                cat = discourse.thread_catalog(df)
+                onto_f = load_kb() if config.ONTOLOGY_NODES_PATH.exists() else None
+                must = coding.expand_tags(onto_f, f_tags, resolve=kb.resolve) if f_tags else None
+                found = discourse.find_threads(cat, df, hits, date_range=f_dates, min_comments=int(f_minc),
+                                               max_comments=int(f_maxc) or None, min_depth=int(f_mind), min_authors=int(f_mina),
+                                               must_tags=must, assign_table=assign_here, min_hits=int(f_minhits), agg=f_agg,
+                                               sort=f_sort, title_contains=f_title)
+                st.session_state[f"tf_found_{subreddit_key}"] = found
+            found = st.session_state.get(f"tf_found_{subreddit_key}")
+            if found is not None:
+                if found.empty:
+                    st.info("No threads match. Lower minimum hits or comments, widen the dates, or retrieve more units.")
+                else:
+                    show = found[["title", "created_dt", "n_comments", "max_depth", "n_authors", "n_hits", "score"]].copy()
+                    show["created_dt"] = pd.to_datetime(show["created_dt"]).dt.strftime("%Y-%m")
+                    st.caption(f"{len(found)} threads match.")
+                    st.dataframe(show.head(50), use_container_width=True, hide_index=True)
+                    st.session_state["_model"] = model
+                    st.session_state["_suggest_ctx"] = (user_tags_suggest_df, user_tag_labels, user_tag_emb, vocab_df, vocab_emb)
+                    for i, t in found.head(15).iterrows():
+                        when = pd.to_datetime(t["created_dt"]).strftime("%Y-%m") if pd.notna(t["created_dt"]) else ""
+                        label = f"{t['title'][:90]}  ·  {int(t['n_comments'])} comments  ·  depth {int(t['max_depth'])}  ·  {when}"
+                        if hits is not None or t.get("n_hits", 0):
+                            label += f"  ·  {int(t['n_hits'])} hits"
+                        with st.expander(label, expanded=False):
+                            render_thread(df, t["thread_id"], subreddit_key, corpus_path, hit_row_ids=t.get("hit_row_ids", []), key_prefix=f"find{i}")
 
     with st.expander("Browse by tags", expanded=False):
         available_tags = set()

@@ -217,3 +217,65 @@ def expand_subtree_assignments(table: pd.DataFrame, df: pd.DataFrame) -> pd.Data
     if extra:
         base = pd.concat([base, pd.DataFrame(extra)], ignore_index=True)
     return base
+
+
+# ------------------------------------------------------------------ thread finder
+def thread_catalog(df: pd.DataFrame) -> pd.DataFrame:
+    """One row per thread with the structural facts a finder filters on."""
+    if df.empty or "thread_id" not in df.columns:
+        return pd.DataFrame()
+    g = df.groupby("thread_id")
+    cat = pd.DataFrame({
+        "n_units": g.size(),
+        "n_comments": g.apply(lambda x: int((x["type"] == "comment").sum())),
+        "max_depth": g["depth"].max() if "depth" in df.columns else 0,
+        "n_authors": g["author"].nunique() if "author" in df.columns else 0,
+        "created_dt": g["created_dt"].min() if "created_dt" in df.columns else pd.NaT,
+        "mean_relevance": g["sim_ai"].mean().round(3) if "sim_ai" in df.columns else None,
+    })
+    roots = df[df["type"] == "submission"].set_index("thread_id")
+    cat["title"] = roots["title"].reindex(cat.index).fillna("").astype(str)
+    cat["root_row_id"] = roots["row_id"].reindex(cat.index)
+    return cat.reset_index()
+
+
+def find_threads(catalog: pd.DataFrame, df: pd.DataFrame, hits=None, *, date_range=None, min_comments=0,
+                 max_comments=None, min_depth=0, min_authors=0, must_tags: set[str] | None = None,
+                 assign_table: pd.DataFrame | None = None, min_hits=1, agg="sum_top3", sort="relevance", title_contains="") -> pd.DataFrame:
+    """Combine a topic query (hits, optional) with structural, temporal and tag
+    filters. min_hits and agg are the recall/precision pair."""
+    cat = catalog.copy()
+    if hits is not None:
+        ranked = rank_threads(hits, df, agg=agg)
+        if ranked.empty:
+            return cat.iloc[0:0]
+        cat = cat.merge(ranked[["thread_id", "score", "n_hits", "hit_row_ids", "best_row_id"]], on="thread_id", how="inner")
+        cat = cat[cat["n_hits"] >= min_hits]
+    else:
+        cat["score"] = cat.get("mean_relevance", 0.0); cat["n_hits"] = 0; cat["hit_row_ids"] = [[] for _ in range(len(cat))]
+    if date_range is not None and "created_dt" in cat.columns:
+        lo, hi = date_range
+        cat = cat[(cat["created_dt"].dt.date >= lo) & (cat["created_dt"].dt.date <= hi)]
+    cat = cat[cat["n_comments"] >= min_comments]
+    if max_comments:
+        cat = cat[cat["n_comments"] <= max_comments]
+    cat = cat[(cat["max_depth"] >= min_depth) & (cat["n_authors"] >= min_authors)]
+    if title_contains.strip():
+        cat = cat[cat["title"].str.contains(title_contains.strip(), case=False, na=False)]
+    if must_tags and assign_table is not None and not assign_table.empty:
+        tagged = assign_table[assign_table["tag_label"].isin(must_tags)].merge(df[["row_id", "thread_id"]], on="row_id", how="left")
+        keep = set(tagged["thread_id"].dropna())
+        cat = cat[cat["thread_id"].isin(keep)]
+    if sort == "relevance" and hits is not None:
+        cat = cat.sort_values(["score", "n_hits"], ascending=False)
+    elif sort == "comments":
+        cat = cat.sort_values("n_comments", ascending=False)
+    elif sort == "depth":
+        cat = cat.sort_values("max_depth", ascending=False)
+    elif sort == "recency":
+        cat = cat.sort_values("created_dt", ascending=False)
+    elif sort == "oldest":
+        cat = cat.sort_values("created_dt", ascending=True)
+    elif sort == "relevance":
+        cat = cat.sort_values("mean_relevance", ascending=False)
+    return cat.reset_index(drop=True)
