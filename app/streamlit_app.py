@@ -36,6 +36,7 @@ from tagsynapse import config, store
 from tagsynapse import kb
 from tagsynapse import coding
 from tagsynapse import discourse
+from tagsynapse import browse
 from tagsynapse import task_ontology as _T
 from tagsynapse import schema as _S
 
@@ -2638,6 +2639,131 @@ def render_thread_results(df, rows, subreddit_key, corpus_path):
             render_thread(df, t["thread_id"], subreddit_key, corpus_path, hit_row_ids=t["hit_row_ids"], key_prefix=f"res{i}")
 
 
+# ---------------------------------------------------------------------------
+# Browse the ontology: top-down retrieval
+# ---------------------------------------------------------------------------
+def _rows_from_ids(df, row_ids):
+    sub = df[df["row_id"].isin(list(row_ids))]
+    return [(i + 1, int(ix), 1.0, r) for i, (ix, r) in enumerate(sub.iterrows())]
+
+
+def render_browse(df, subreddit_key, corpus_path, model, user_tags_suggest_df, user_tag_labels, user_tag_emb, vocab_df, vocab_emb):
+    onto = load_kb() if config.ONTOLOGY_NODES_PATH.exists() else None
+    if onto is None:
+        st.caption("The ontology is not built yet.")
+        return
+    from tagsynapse.ontology import SHARED, overlay
+    who = st.session_state.get("user_id") or None
+    assign = load_tag_assignments()
+    assign = assign[(assign["subreddit_key"] == subreddit_key) & (assign["corpus_path"] == corpus_path)]
+    b = browse.Browser(onto, assign, kb.resolve, layers=(SHARED, overlay(who)) if who else (SHARED,))
+    sel_key = f"browse_sel_{subreddit_key}"
+    selection = st.session_state.setdefault(sel_key, [])          # list of (label, node_id)
+
+    tab_kind, tab_fast = st.tabs(["By kind", "By FAST"])
+
+    # ---------------- by kind ----------------
+    with tab_kind:
+        kinds = list(kb.T.KINDS.keys())
+        kind = st.selectbox("Kind", kinds, format_func=lambda k: kb.T.KINDS[k]["label"], key=f"br_kind_{subreddit_key}")
+        root = kb.T.root_id(kind) if kb.T.KINDS[kind]["root"] else None
+        show_empty = st.checkbox("show values with no units yet", value=False, key=f"br_empty_{subreddit_key}")
+        tree = b.kind_tree(kind, root, include_empty=show_empty)
+        if not tree:
+            st.caption("Nothing under this kind yet" + ("" if show_empty else " (tick to see empty values)") + ".")
+        else:
+            opts = {}
+            for r in tree:
+                indent = "\u2003" * r["depth"]
+                lab = f"{indent}{r['label']}  ·  {r['count']}" + (f" ({r['direct']} direct)" if r["count"] != r["direct"] else "")
+                opts[lab] = r
+            picked = st.multiselect("Pick nodes (a category retrieves everything beneath it)", list(opts.keys()), key=f"br_pick_{subreddit_key}")
+            for p in picked:
+                r = opts[p]
+                if r["definition"]:
+                    st.caption(f"{r['label']}: {r['definition']}")
+            if st.button("Add to selection", key=f"br_add_{subreddit_key}", disabled=not picked):
+                for p in picked:
+                    item = (opts[p]["label"], opts[p]["node_id"])
+                    if item not in selection:
+                        selection.append(item)
+                st.session_state[sel_key] = selection
+
+    # ---------------- by FAST ----------------
+    with tab_fast:
+        cur_key = f"br_fast_cur_{subreddit_key}"
+        cur = st.session_state.get(cur_key)
+        only_units = st.checkbox("only branches with units", value=True, key=f"br_fast_only_{subreddit_key}")
+        if cur is None or cur not in onto.nodes:
+            st.caption("Headings with units beneath them, most first. Click one to descend.")
+            for e in b.fast_entry_points(limit=25):
+                if st.button(f"{e['label']}  ·  {e['count']}", key=f"br_entry_{subreddit_key}_{e['node_id']}"):
+                    st.session_state[cur_key] = e["node_id"]; st.rerun()
+            q = st.text_input("or jump to a heading", key=f"br_fast_q_{subreddit_key}", placeholder="type part of a FAST heading")
+            if q.strip():
+                for h in kb.search_fast(onto, q, limit=12):
+                    nid = kb.resolve(onto, h)
+                    if st.button(f"{h}  ·  {b.count(nid)}", key=f"br_jump_{subreddit_key}_{nid}"):
+                        st.session_state[cur_key] = nid; st.rerun()
+        else:
+            crumbs = b.breadcrumbs(cur)
+            if crumbs:
+                cols = st.columns(len(crumbs[0]) + 1)
+                if cols[0].button("⌂ start", key=f"br_home_{subreddit_key}"):
+                    st.session_state.pop(cur_key, None); st.rerun()
+                for i, nid in enumerate(crumbs[0]):
+                    lab = onto.nodes[nid].label
+                    if nid == cur:
+                        cols[i + 1].markdown(f"**{lab}**")
+                    elif cols[i + 1].button(lab[:28], key=f"br_crumb_{subreddit_key}_{i}_{nid}"):
+                        st.session_state[cur_key] = nid; st.rerun()
+            node = onto.nodes[cur]
+            st.markdown(f"**{node.label}**  ·  {b.count(cur)} units beneath" + (f"  ·  {node.definition}" if node.definition else ""))
+            c1, c2 = st.columns([1, 1])
+            if c1.button(f"Add '{node.label}' to selection", key=f"br_fast_add_{subreddit_key}"):
+                item = (node.label, cur)
+                if item not in selection:
+                    selection.append(item)
+                st.session_state[sel_key] = selection
+            kids = b.fast_children(cur, only_with_units=only_units)
+            if not kids:
+                st.caption("No narrower headings" + (" with units" if only_units else "") + ".")
+            for k in kids[:60]:
+                tag = "" if k["provenance"] == "fast" else f"  [{k['kind'] or 'user tag'}]"
+                if st.button(f"↳ {k['label']}  ·  {k['count']}{tag}" + (f"  ·  {k['n_children']} narrower" if k["n_children"] else ""),
+                             key=f"br_kid_{subreddit_key}_{k['node_id']}"):
+                    st.session_state[cur_key] = k["node_id"]; st.rerun()
+
+    # ---------------- selection and retrieval ----------------
+    st.markdown("---")
+    if not selection:
+        st.caption("Selection is empty. Add nodes from either tab; retrieval is the union or intersection of what is beneath them.")
+        return
+    s1, s2, s3 = st.columns([3, 1, 1])
+    s1.markdown("**Selection:** " + "  ·  ".join(f"`{lab}`" for lab, _ in selection))
+    mode = s2.radio("combine", ["and", "or"], horizontal=True, key=f"br_mode_{subreddit_key}", help="and: units beneath every node; or: beneath any")
+    if s3.button("Clear", key=f"br_clear_{subreddit_key}"):
+        st.session_state[sel_key] = []; st.rerun()
+    last = st.session_state.get(f"_last_rows_{subreddit_key}")
+    restrict = st.checkbox("restrict to the last search's results", value=False, key=f"br_restrict_{subreddit_key}", disabled=not last)
+    sets = [b.rows_beneath(nid) for _, nid in selection]
+    rows_ids = browse.combine(sets, mode)
+    if restrict and last:
+        rows_ids &= set(last)
+    st.write(f"**{len(rows_ids):,}** units" + (" in the last search" if restrict and last else ""))
+    if not rows_ids:
+        return
+    rows = _rows_from_ids(df, rows_ids)
+    if _is_thread_corpus(df):
+        st.session_state["_model"] = model
+        st.session_state["_suggest_ctx"] = (user_tags_suggest_df, user_tag_labels, user_tag_emb, vocab_df, vocab_emb)
+        as_threads = st.radio("Show as", ["threads", "units"], horizontal=True, key=f"br_view_{subreddit_key}") == "threads"
+        if as_threads:
+            render_thread_results(df, rows, subreddit_key, corpus_path)
+            return
+    _show_units(df, rows_ids, subreddit_key, corpus_path, limit=40)
+
+
 def tab_semantic_search(
     df: pd.DataFrame,
     model,
@@ -2665,6 +2791,9 @@ def tab_semantic_search(
 
     user_tags_suggest_df = load_user_tags_for_suggestions()
     user_tag_labels, user_tag_emb = build_user_tag_embedding_index(user_tags_suggest_df, model)
+
+    with st.expander("Browse the ontology (top-down retrieval)", expanded=False):
+        render_browse(df, subreddit_key, corpus_path, model, user_tags_suggest_df, user_tag_labels, user_tag_emb, vocab_df, vocab_emb)
 
     if _is_thread_corpus(df):
         with st.expander("Find threads", expanded=False):
@@ -3170,6 +3299,7 @@ def tab_semantic_search(
     if not rows:
         st.warning("No results after applying filters/mode.")
         return
+    st.session_state[f"_last_rows_{subreddit_key}"] = [int(r["row_id"]) for _, _, _, r in rows]
 
     if _is_thread_corpus(df):
         st.session_state["_model"] = model

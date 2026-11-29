@@ -37,6 +37,10 @@ A tag is a **class** (a kind; there can be many of them: *transformers*, *skepti
 
 In the threads corpus, search results can be shown as **threads**: reply trees ranked by their matching units, with hits marked. Open one and the tree is the working surface. Tick a unit to open its tagging panel; tick several and apply tags to all of them, as units, as a **subtree** (the unit and everything beneath it) or as the whole **thread**; tick exactly two and code the **relation** between them: disputes, supports, elaborates, asks, restates, concedes. These relations are how a counter-claim is recorded: not as a tag on a comment, but as a dispute pointing at the claim it answers. **Find threads** in the search tab finds threads by topic (dense or BM25, aggregated per thread), time range, size, depth, number of authors and tags coded anywhere in the thread. Minimum matching units and the ranking rule set the balance between recall and precision.
 
+#### Browsing the ontology
+
+**Browse the ontology** in the search tab is retrieval from the top down: no query, just the structure. *By kind* lists a kind's categories and values with the number of units reachable beneath each; pick a category and you get everything filed under it. *By FAST* walks the controlled vocabulary with breadcrumbs, each heading showing how many units it collocates through the headings and your tags beneath it. Add nodes from either tab to a selection, combine them with *and* or *or*, optionally restrict to the last search, and show the result as threads or units. This is the hierarchy doing the collocating that canonical labels used to: a query at *Machine learning* reaches a unit tagged *neural nets* without anyone typing either.
+
 #### Thread context
 
 In the threads corpus a unit is a submission or a comment inside a reply tree, and who replied to whom is part of the meaning. The **In this thread** panel shows the unit's parent and its direct replies, with their tags, so a *counter-claim* can be read against the *claim* it answers. In **Browse by tags** you can also pull in the parents or replies of matched units.
