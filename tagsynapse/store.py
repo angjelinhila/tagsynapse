@@ -45,12 +45,25 @@ def save_user_tags(df: pd.DataFrame, path: Path = None) -> None:
     df.to_csv(path, index=False)
 
 
+def canonical_corpus_path(p: str) -> str:
+    """One spelling per corpus file. Assignments written before the cutover
+    carry a relative path (faiss/index/x.csv); later ones the absolute path
+    under INDEX_DIR. Both must mean the same corpus, so every path is mapped
+    to <INDEX_DIR>/<basename>."""
+    p = str(p or "")
+    if not p:
+        return p
+    return str(config.INDEX_DIR / Path(p).name)
+
+
 def load_tag_assignments(path: Path = None) -> pd.DataFrame:
     path = path or config.TAG_ASSIGN_PATH
     if Path(path).exists():
-        df = pd.read_csv(path)
+        df = read_log(path, ASSIGN_COLS)
     else:
         df = pd.DataFrame(columns=ASSIGN_COLS)
+    if not df.empty:
+        df["corpus_path"] = df["corpus_path"].astype(str).map(canonical_corpus_path)
     for col in ("user", "timestamp", "carrier"):   # files written before provenance / carriers were recorded
         if col not in df.columns:
             df[col] = {"user": "anonymous", "timestamp": "", "carrier": "unit"}[col]

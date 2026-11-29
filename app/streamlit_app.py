@@ -49,7 +49,7 @@ def _applicable(vocab):
     return vocab[keep]
 
 
-from tagsynapse.store import read_log as _read_log
+from tagsynapse.store import read_log as _read_log, canonical_corpus_path as _canon
 kb.T = _T
 from tagsynapse.guide import GUIDE_MD
 from tagsynapse.relations import relation_bucket as _relation_bucket, RELATIONS as _RELATIONS
@@ -2923,8 +2923,17 @@ def tab_semantic_search(
                 & (tag_assign_df["tag_label"].isin(list(effective_tags)))
             )
             matched_assign = tag_assign_df[mask]
+            elsewhere = tag_assign_df[tag_assign_df["tag_label"].isin(list(effective_tags)) & ~mask]
             if matched_assign.empty:
-                st.info("No documents currently have those tags.")
+                if elsewhere.empty:
+                    st.info("No documents currently have those tags.")
+                else:
+                    where = elsewhere.groupby("subreddit_key").size()
+                    names = ", ".join(f"**{SUBREDDIT_CONFIG.get(k, {}).get('label', k)}** ({n} unit{'s' if n != 1 else ''})" for k, n in where.items())
+                    st.info(f"No units in this corpus carry those tags, but they are used in {names}. Switch corpus in the sidebar to see them.")
+            elif not elsewhere.empty:
+                where = elsewhere.groupby("subreddit_key").size()
+                st.caption("Also used in: " + ", ".join(f"{SUBREDDIT_CONFIG.get(k, {}).get('label', k)} ({n})" for k, n in where.items()))
             else:
                 row_ids = matched_assign["row_id"].unique().tolist()
                 df_tag = df[df["row_id"].isin(row_ids)].copy()
@@ -3037,6 +3046,30 @@ def tab_semantic_search(
                 ]].head(25),
                 use_container_width=True,
             )
+
+            # ---- retrieve the focused tag's units, here and elsewhere ----
+            st.markdown(f"**Units tagged `{selected_graph_tag}`**")
+            onto_g = load_kb() if config.ONTOLOGY_NODES_PATH.exists() else None
+            expand_g = st.checkbox("include everything filed beneath it", value=True, key=f"graph_expand_{subreddit_key}")
+            labels_g = coding.expand_tags(onto_g, [selected_graph_tag], resolve=kb.resolve) if (onto_g is not None and expand_g) else {selected_graph_tag}
+            assign_g = load_tag_assignments()
+            hits_g = assign_g[assign_g["tag_label"].isin(list(labels_g))]
+            if hits_g.empty:
+                st.caption("No units carry this tag in any corpus.")
+            else:
+                per = hits_g.groupby("subreddit_key")["row_id"].nunique()
+                st.caption("Units by corpus: " + ", ".join(f"{SUBREDDIT_CONFIG.get(k, {}).get('label', k)} {n}" for k, n in per.items()))
+                here_g = hits_g[(hits_g["subreddit_key"] == subreddit_key) & (hits_g["corpus_path"] == corpus_path)]
+                if here_g.empty:
+                    st.info("None in the corpus you are viewing; switch corpus in the sidebar to see them.")
+                else:
+                    ids_g = here_g["row_id"].unique().tolist()
+                    if _is_thread_corpus(df) and st.radio("Show as", ["units", "threads"], horizontal=True, key=f"graph_view_{subreddit_key}") == "threads":
+                        st.session_state["_model"] = model
+                        st.session_state["_suggest_ctx"] = (user_tags_suggest_df, user_tag_labels, user_tag_emb, vocab_df, vocab_emb)
+                        render_thread_results(df, _rows_from_ids(df, ids_g), subreddit_key, corpus_path)
+                    else:
+                        _show_units(df, ids_g, subreddit_key, corpus_path, limit=25)
 
     with st.expander("Browse controlled vocabulary & KG", expanded=False):
         if vocab_df is None or vocab_emb is None or vocab_df.empty:
