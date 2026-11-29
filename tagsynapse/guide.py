@@ -15,6 +15,10 @@ Either way, every relation goes through a consistency check before it lands. If 
 
 At the top of the **Vocabulary** tab is the schema: the kinds of tag this study uses and how each behaves. For every kind you set how many levels of abstraction it has (code, category, theme), which levels may be applied to data, whether a unit may carry only one tag of that kind, whether a definition is required, and the admission policy: closed (only tags defined top-down may be applied), open (anyone may create one and it is shared at once), or gated (a new tag lives in its creator's layer until enough coders agree). Save it before coding; change it when the study demands. Every change is versioned.
 
+#### Values
+
+Below the schema, **Values** shows each kind's predefined categories and values and lets you change them. Stance has two levels: its categories (evaluative, epistemic, anticipatory, deontic) and the values in each. Edit a cell to rename or redefine, add a row to create, delete a row to retire, change a value's category to move it. Renaming keeps identity, so everything coded with the old label still counts; retiring removes a value from the pickers without touching what was coded with it. Every save is a new schema version.
+
 #### Top-down and bottom-up
 
 The **Vocabulary** tab is where a team writes its codebook before coding: define a tag, give it a kind and a definition, and place it under a parent. That is top-down. Tags created while tagging, in Guided or Ontologist, are bottom-up; they land in the same vocabulary, marked as such, so you can see what the data demanded that the codebook did not anticipate. The vocabulary is revisable: rename a tag and its identity, relations and assignments stay; retire a tag and its history stays; merge two tags and they become one concept with both labels; remove a relation that turned out wrong. Nothing is set in stone, and nothing is lost.

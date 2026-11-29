@@ -2383,6 +2383,73 @@ def tab_vocabulary(onto, df, subreddit_key, corpus_path):
                 _T.ensure_task_roots(onto)
                 st.success(f"Schema saved as version {new.version}. New kinds get their roots now.")
 
+    # ---------------- values: the predefined categories and values of each kind ----------------
+    with st.expander("Values: the predefined categories and values of each kind", expanded=False):
+        editable = [k for k, spec in sch.kinds.items() if spec.root_relation != "none"]
+        vk = st.selectbox("Kind", editable, format_func=lambda k: sch.kinds[k].label, key="val_kind")
+        vspec = sch.kinds[vk]
+        recs = _S.seed_records(vspec)
+        ids = {r["label"]: (r["id"] or _T.seed_id(vk, r["label"])) for r in recs}
+        parent_labels = {r["parent"] for r in recs if r["parent"]}
+        two_level = vspec.levels >= 2
+        st.caption(("Two levels: categories, and values within each category. " if two_level else "One level: a list of values. ")
+                   + "Edit cells, add rows at the bottom, delete rows with the row selector. Renaming keeps a value's identity: "
+                   "what was coded with the old label still counts. Deleting retires a value: it leaves the pickers, its codings stay.")
+        cats_df = pd.DataFrame([{"id": ids[r["label"]], "label": r["label"], "definition": r["definition"] or ""}
+                                for r in recs if r["label"] in parent_labels or (two_level and not r["parent"])],
+                               columns=["id", "label", "definition"])
+        vals_df = pd.DataFrame([{"id": ids[r["label"]], "category": r["parent"] or "", "label": r["label"], "definition": r["definition"] or ""}
+                                for r in recs if not (two_level and (r["label"] in parent_labels or not r["parent"]))],
+                               columns=["id", "category", "label", "definition"])
+        if two_level:
+            st.markdown(f"**{vspec.label} categories**")
+            cats_ed = st.data_editor(cats_df, num_rows="dynamic", hide_index=True, use_container_width=True, key=f"val_cats_{vk}_{sch.version}",
+                                     column_config={"id": None,
+                                                    "label": st.column_config.TextColumn("category", required=True),
+                                                    "definition": st.column_config.TextColumn("definition", width="large")})
+            cat_choices = sorted(set(cats_df["label"]) | set(str(x) for x in cats_ed["label"].dropna() if str(x).strip()))
+            st.markdown(f"**{vspec.label} values**")
+            vals_ed = st.data_editor(vals_df.sort_values(["category", "label"]), num_rows="dynamic", hide_index=True, use_container_width=True,
+                                     key=f"val_vals_{vk}_{sch.version}",
+                                     column_config={"id": None,
+                                                    "category": st.column_config.SelectboxColumn("category", options=cat_choices, required=True),
+                                                    "label": st.column_config.TextColumn("value", required=True),
+                                                    "definition": st.column_config.TextColumn("definition", width="large")})
+        else:
+            cats_ed = cats_df.iloc[0:0]
+            vals_ed = st.data_editor(vals_df.drop(columns=["category"]), num_rows="dynamic", hide_index=True, use_container_width=True,
+                                     key=f"val_vals_{vk}_{sch.version}",
+                                     column_config={"id": None, "label": st.column_config.TextColumn("value", required=True),
+                                                    "definition": st.column_config.TextColumn("definition", width="large")})
+            vals_ed = vals_ed.assign(category=None)
+        def _rows(df):
+            out = []
+            for r in df.to_dict("records"):
+                r = {k: (None if (v is None or (isinstance(v, float) and v != v)) else v) for k, v in r.items()}
+                out.append(r)
+            return out
+        new_recs, errs = _S.edit_seeds(vk, recs, _rows(cats_ed), _rows(vals_ed), seed_id=_T.seed_id)
+        before = {(r["id"] or _T.seed_id(vk, r["label"])): r for r in recs}
+        after = {r["id"]: r for r in new_recs}
+        added = [r["label"] for i, r in after.items() if i not in before]
+        removed = [r["label"] for i, r in before.items() if i not in after]
+        renamed = [f"{before[i]['label']} → {r['label']}" for i, r in after.items() if i in before and before[i]["label"] != r["label"]]
+        moved = [f"{r['label']}: {before[i]['parent']} → {r['parent']}" for i, r in after.items() if i in before and before[i]["parent"] != r["parent"] and before[i]["label"] == r["label"]]
+        redefined = [r["label"] for i, r in after.items() if i in before and (before[i]["definition"] or None) != (r["definition"] or None)]
+        changes = [("added", added), ("retired", removed), ("renamed", renamed), ("moved", moved), ("redefined", redefined)]
+        if any(v for _, v in changes):
+            st.markdown("**Pending changes:** " + "  ·  ".join(f"{n}: {', '.join(v)}" for n, v in changes if v))
+        for e in errs:
+            st.warning(e)
+        if st.button("Save values", key=f"val_save_{vk}", disabled=bool(errs) or not any(v for _, v in changes)):
+            new_schema = _S.Schema.from_dict(sch.to_dict())
+            new_schema.kinds[vk].seeds = new_recs
+            _S.save_schema(new_schema)
+            _T.set_schema(new_schema)
+            _T.ensure_task_roots(onto)
+            st.success(f"Saved as schema version {new_schema.version}.")
+            st.rerun()
+
     sat = kb.saturation()
     if not sat.empty:
         piv = sat.pivot_table(index="window", columns="kind", values="new_codes", aggfunc="sum").fillna(0).astype(int)
@@ -2466,7 +2533,10 @@ def tab_vocabulary(onto, df, subreddit_key, corpus_path):
         st.caption("Bottom-up: what tagging revealed. Rename keeps identity; retire keeps history; merge declares two tags one concept.")
         choices = sorted(vocab["label"].tolist()) if not vocab.empty else []
         target = st.selectbox("Tag", ["(choose)"] + choices, key="voc_target")
-        if target != "(choose)":
+        if target != "(choose)" and str(kb.resolve(onto, target)).startswith("task:"):
+            st.info(f"'{target}' is a predefined value of {kb.T.KINDS.get(onto.nodes[kb.resolve(onto, target)].kind, {}).get('label', 'its kind')}. "
+                    "Rename, redefine, move or retire it in **Values** above.")
+        elif target != "(choose)":
             node = onto.nodes[kb.resolve(onto, target)]
             rels = kb.relations_of(onto, target)
             if rels:

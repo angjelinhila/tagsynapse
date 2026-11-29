@@ -67,10 +67,12 @@ def relation_for_kind(kind: str | None) -> tuple[str, str] | None:
 
 
 def ensure_task_roots(onto: Ontology) -> int:
-    """Idempotently add each kind's root and seeds (with definitions) to the
-    shared layer. A seed with a parent is filed under it; a seed that is a
-    parent is a level-2 category. Seeds no longer in the schema are retired."""
-    created = 0
+    """Idempotently bring each kind's root and seeds in line with the schema.
+    A seed keeps its node id across renames (its earlier labels become
+    alternates, so existing assignments still resolve); a moved value is
+    re-filed under its new category; a seed no longer in the schema is
+    retired, never deleted. Returns how many nodes were created."""
+    created, relabelled = 0, False
     for kind, k in SCHEMA.kinds.items():
         if k.root_relation == "none":
             continue
@@ -78,27 +80,39 @@ def ensure_task_roots(onto: Ontology) -> int:
         if rid not in onto.nodes:
             onto.add_node(rid, k.label, "class", provenance=PROVENANCE, kind=kind)
             created += 1
-        items = S.seed_items(k)
-        parents = {p for _, _, p in items if p}
+        recs = S.seed_records(k)
+        id_of = {r["label"]: (r["id"] or seed_id(kind, r["label"])) for r in recs}
+        parents = {r["parent"] for r in recs if r["parent"]}
         current = set()
-        for label, definition, parent in items:
-            sid = seed_id(kind, label); current.add(sid)
+        for r in recs:
+            sid = id_of[r["label"]]; current.add(sid)
             if sid not in onto.nodes:
-                onto.add_node(sid, label, k.node_type, provenance=PROVENANCE, kind=kind)
+                onto.add_node(sid, r["label"], k.node_type, provenance=PROVENANCE, kind=kind)
                 created += 1
             n = onto.nodes[sid]
-            n.status = "active"; n.method = "top_down"; n.level = 2 if label in parents else 1
-            if definition:
-                n.definition = definition
-        for label, _, parent in items:
-            sid = seed_id(kind, label)
-            target = seed_id(kind, parent) if parent else rid
-            rel = k.root_relation if not parent else ("is_a" if k.node_type == "class" else k.root_relation)
+            if n.label != r["label"]:
+                n.label = r["label"]; relabelled = True
+            for alt in r["alt_labels"]:
+                if alt not in n.alt_labels:
+                    n.alt_labels.add(alt); relabelled = True
+            n.status = "active"; n.method = "top_down"; n.kind = kind
+            n.level = 2 if r["label"] in parents else 1
+            if r["definition"]:
+                n.definition = r["definition"]
+        for r in recs:
+            sid = id_of[r["label"]]
+            target = id_of.get(r["parent"]) if r["parent"] else rid
+            rel = "is_a" if (r["parent"] and k.node_type == "class") else k.root_relation
+            for e in [e for e in onto.edges.values() if e.src == sid and e.provenance == PROVENANCE
+                      and e.rel in ("is_a", "instance_of") and e.dst != target]:
+                onto.retract(e.src, e.rel, e.dst, layer=e.layer)          # moved: drop the old filing
             if target in onto.nodes and not onto.has_edge(sid, rel, target):
                 onto.assert_edge(sid, rel, target, layer=SHARED, provenance=PROVENANCE)
         for nid, n in onto.nodes.items():
             if nid.startswith(f"task:{kind}:") and nid not in current:
                 n.status = "retired"
+    if relabelled and hasattr(onto, "_label_index"):
+        del onto._label_index
     return created
 
 

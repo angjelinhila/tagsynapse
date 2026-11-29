@@ -171,14 +171,85 @@ def default_schema() -> Schema:
 
 
 def seed_items(spec) -> list[tuple[str, str | None, str | None]]:
-    """Seeds as (label, definition, parent_label); accepts plain strings."""
+    """Seeds as (label, definition, parent_label); accepts lists, dicts or plain strings."""
+    return [(r["label"], r["definition"], r["parent"]) for r in seed_records(spec)]
+
+
+def seed_records(spec) -> list[dict]:
+    """Seeds as dicts: label, definition, parent (label or None), id (or None:
+    derived from the label), alt_labels (earlier labels kept after a rename)."""
     out = []
     for x in spec.seeds:
-        if isinstance(x, (list, tuple)):
-            out.append((str(x[0]), str(x[1]) if len(x) > 1 and x[1] else None, str(x[2]) if len(x) > 2 and x[2] else None))
+        if isinstance(x, dict):
+            out.append({"label": str(x.get("label", "")).strip(), "definition": x.get("definition") or None,
+                        "parent": x.get("parent") or None, "id": x.get("id") or None,
+                        "alt_labels": list(x.get("alt_labels") or [])})
+        elif isinstance(x, (list, tuple)):
+            out.append({"label": str(x[0]), "definition": (str(x[1]) if len(x) > 1 and x[1] else None),
+                        "parent": (str(x[2]) if len(x) > 2 and x[2] else None), "id": None, "alt_labels": []})
         else:
-            out.append((str(x), None, None))
-    return out
+            out.append({"label": str(x), "definition": None, "parent": None, "id": None, "alt_labels": []})
+    return [r for r in out if r["label"]]
+
+
+def edit_seeds(kind: str, old: list[dict], categories: list[dict], values: list[dict], *, seed_id) -> tuple[list[dict], list[str]]:
+    """Build a kind's new seed list from edited tables.
+
+    categories: rows {id?, label, definition}            (level 2, parent None)
+    values:     rows {id?, label, definition, category}  (category = a category label as shown when editing,
+                                                          or None for a one-level kind)
+    Rows keep their id across renames, so identity survives; a renamed seed's
+    previous label is added to its alt_labels. Rows absent from the tables are
+    dropped from the schema (their nodes are retired, not deleted). Returns
+    (records, errors); on errors the caller must not save."""
+    errors: list[str] = []
+    by_id = {(r["id"] or seed_id(kind, r["label"])): r for r in old}
+    cat_rename: dict[str, str] = {}
+    out: list[dict] = []
+
+    def carry(row, parent):
+        label = str(row.get("label") or "").strip()
+        if not label:
+            return None
+        rid = row.get("id") or None
+        prev = by_id.get(rid) if rid else None
+        alts = list(prev["alt_labels"]) if prev else []
+        if prev and prev["label"] != label and prev["label"] not in alts:
+            alts.append(prev["label"])
+        defin = row.get("definition")
+        defin = None if defin is None or (isinstance(defin, float)) or not str(defin).strip() else str(defin).strip()
+        return {"label": label, "definition": defin, "parent": parent, "id": rid or seed_id(kind, label), "alt_labels": alts}
+
+    for row in categories:
+        rec = carry(row, None)
+        if rec:
+            prev = by_id.get(row.get("id")) if row.get("id") else None
+            if prev:
+                cat_rename[prev["label"]] = rec["label"]
+            cat_rename.setdefault(rec["label"], rec["label"])
+            out.append(rec)
+    cat_labels = {r["label"] for r in out}
+    two_level = bool(categories)
+    for row in values:
+        cat = row.get("category")
+        cat = None if cat is None or (isinstance(cat, float)) or not str(cat).strip() else str(cat).strip()
+        parent = cat_rename.get(cat, cat) if cat else None
+        rec = carry(row, parent)
+        if not rec:
+            continue
+        if two_level and parent is None:
+            errors.append(f"'{rec['label']}' has no category; choose one.")
+        elif parent is not None and parent not in cat_labels:
+            errors.append(f"'{rec['label']}' is in category '{cat}', which was removed; move or delete it.")
+        out.append(rec)
+    labels = [r["label"].lower() for r in out]
+    dups = sorted({l for l in labels if labels.count(l) > 1})
+    if dups:
+        errors.append("Labels must be unique within a kind: " + ", ".join(dups) + ". Add a qualifier, e.g. 'neutral (evaluative)'.")
+    ids = [r["id"] for r in out]
+    if len(ids) != len(set(ids)):
+        errors.append("Two rows share an identity; a new value cannot reuse a deleted value's exact label in the same save.")
+    return out, errors
 
 
 def migrate(s: Schema, raw: dict) -> Schema:
@@ -224,6 +295,12 @@ def save_schema(s: Schema, path: Path | None = None) -> Schema:
     if errs:
         raise ValueError("; ".join(errs))
     p = path or schema_path()
+    if p.exists():                                   # keep every earlier version: a save is always reversible
+        try:
+            prev_v = int(json.loads(p.read_text()).get("version", 0))
+        except Exception:
+            prev_v = 0
+        p.with_name(f"schema.v{prev_v}.json").write_text(p.read_text())
     s.version += 1
     s.updated = datetime.now(timezone.utc).isoformat()
     p.parent.mkdir(parents=True, exist_ok=True)
