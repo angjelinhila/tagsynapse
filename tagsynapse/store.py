@@ -97,3 +97,46 @@ def next_tag_id(tags_df: pd.DataFrame) -> int:
         return int(tags_df["tag_id"].max()) + 1
     except Exception:
         return len(tags_df)
+
+
+# ------------------------------------------------------------------ tolerant logs
+def read_log(path, cols) -> pd.DataFrame:
+    """Read an append-only CSV log whose columns have grown over time.
+    Rows written before a column existed are padded; rows written after the
+    header was last rewritten (one field more than the header) are mapped
+    onto `cols` in order. Never raises on a ragged file."""
+    import csv
+    path = Path(path)
+    if not path.exists() or path.stat().st_size == 0:
+        return pd.DataFrame(columns=cols)
+    with path.open(newline="", encoding="utf-8") as f:
+        rows = list(csv.reader(f))
+    if not rows:
+        return pd.DataFrame(columns=cols)
+    header = rows[0]
+    names = header + [c for c in cols if c not in header]
+    recs = []
+    for r in rows[1:]:
+        if not r:
+            continue
+        recs.append({names[i]: (v if v != "" else None) for i, v in enumerate(r[:len(names)])})
+    df = pd.DataFrame(recs, columns=names)
+    for c in cols:
+        if c not in df.columns:
+            df[c] = None
+    return df
+
+
+def append_log(path, rows: list[dict], cols) -> None:
+    """Append rows; if the file's header is older than `cols`, rewrite it first."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists() and path.stat().st_size > 0:
+        with path.open(encoding="utf-8") as f:
+            header = f.readline().strip().split(",")
+        if header != list(cols):
+            old = read_log(path, cols)
+            old[list(cols)].to_csv(path, index=False)
+        pd.DataFrame(rows, columns=cols).to_csv(path, mode="a", header=False, index=False)
+    else:
+        pd.DataFrame(rows, columns=cols).to_csv(path, index=False)

@@ -40,22 +40,22 @@ def test_rank_threads_aggregates(corpus):
 
 def test_code_relation_log_retract_and_query(corpus, tmp_path):
     p = tmp_path / "edges.csv"
-    ok, _ = D.code_relation("u1", "k", "c", 1, 0, "disputes", D.DEFAULT_RELATIONS, path=p)
+    ok, _ = D.code_relation("u1", "k", "c", 1, 0, "contradicts", D.DEFAULT_RELATIONS, path=p)
     assert ok
-    ok, msg = D.code_relation("u1", "k", "c", 1, 1, "disputes", D.DEFAULT_RELATIONS, path=p)
+    ok, msg = D.code_relation("u1", "k", "c", 1, 1, "contradicts", D.DEFAULT_RELATIONS, path=p)
     assert not ok and "itself" in msg
     ok, msg = D.code_relation("u1", "k", "c", 2, 1, "praises", D.DEFAULT_RELATIONS, path=p)
     assert not ok
     D.code_relation("u2", "k", "c", 2, 1, "supports", D.DEFAULT_RELATIONS, path=p)
     e = D.current_edges(p)
-    assert len(e) == 2 and set(e["relation"]) == {"disputes", "supports"}
-    D.code_relation("u1", "k", "c", 1, 0, "disputes", D.DEFAULT_RELATIONS, path=p, action="retract")
+    assert len(e) == 2 and set(e["relation"]) == {"contradicts", "supports"}
+    D.code_relation("u1", "k", "c", 1, 0, "contradicts", D.DEFAULT_RELATIONS, path=p, action="retract")
     e = D.current_edges(p)
     assert len(e) == 1 and e.iloc[0]["relation"] == "supports"
     table = pd.DataFrame([(1, "claim"), (2, "evidence-citing")], columns=["row_id", "tag_label"])
     pairs = D.coded_pairs(e, table, "supports", {"evidence-citing"}, {"claim"})
     assert len(pairs) == 1 and pairs.iloc[0]["src_row_id"] == 2
-    assert D.coded_pairs(e, table, "disputes", set(), set()).empty
+    assert D.coded_pairs(e, table, "contradicts", set(), set()).empty
 
 
 def test_subtree_assignments_expand_for_counting(corpus):

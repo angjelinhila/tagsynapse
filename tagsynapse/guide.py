@@ -7,7 +7,7 @@ Open a result and expand **Add tags**. The panel opens on **Apply existing tags*
 
 **Guided: the system integrates your tags.** It looks at what you typed, tells you if it already exists under another label, and proposes where it fits: a few existing concepts, each with a suggested relation and a confidence. Tick the ones that are true, skip the rest. One tag can take several relations (*deep learning* is a kind of *machine learning* and is also related to *neural networks*). Every accept and skip is recorded; that is how the system learns what you mean.
 
-**Ontologist: you create the relations.** Choose the tag's type, the relation, and the target yourself. Use this when the proposals miss, or when you want to say something the system would not guess: *attention head* is **part of** *transformer*; *Sam Altman* is a **member of** *OpenAI*. Repeat for as many relations as the tag deserves.
+**Ontologist: you create the relations.** Choose the tag's kind; the kind sets its type and files it under the kind's root. Then, if you want, relate it to a specific tag yourself. Use this when the proposals miss, or when you want to say something the system would not guess: *attention head* is **part of** *transformer*; *Sam Altman* is a **member of** *OpenAI*. Repeat for as many relations as the tag deserves.
 
 Either way, every relation goes through a consistency check before it lands. If it is refused you get a reason in plain words (for example, "this would create a loop in the hierarchy"). A refusal is not an error. It is the ontology telling you something.
 
@@ -56,6 +56,12 @@ The **Coding** tab is where tags become findings. Filter by tagger, kind or thre
 #### What you gain
 
 Your tags stay in your words. The graph does the integrating: a search on *intelligent agents* reaches posts you tagged *agentic AI*; a search on a skeptical stance reaches every unit coded with any skeptical stance you later refine. The vocabulary grows with the corpus instead of being fixed in advance, and the relations you confirm teach the system to propose better ones.
+
+#### Stance, frame and discursive role
+
+Three different questions about the same unit. Its **stance** is the position the speaker takes toward something (after Du Bois' stance triangle), in four dimensions: **evaluative** (supportive, opposed, neutral, ambivalent), **epistemic** (accepting, skeptical, rejecting, uncertain), **anticipatory** (optimistic, pessimistic, neutral, mixed) and **deontic** (obligatory, permissible, inadvisable, prohibited). A unit takes at most one value per dimension; no stance means no tag, never "neutral". Its **frame** is the terms in which the subject is understood: what the problem is, what causes it, what should be done (after Entman); frames are yours to define. Its **discursive role** is what it does in the discourse: assertion, question, explanation, prediction, recommendation, testimony, social expression. A unit performs a role, expresses a stance and invokes a frame, independently.
+
+**Relations between units** are coded in the thread view, from the replying unit to the one it answers: supports, contradicts (a counter-claim), challenges, elaborates, answers, restates, redirects; and three that record persuasion: **accepts** (persuaded), **concedes** (partly persuaded), **maintains** (not persuaded). If A asserts, B contradicts A, and A replies holding firm, A's reply *maintains* against B. The **outcome** of a whole branch or thread is coded once on it: persuasion, partial persuasion, consensus, dissensus or unresolved.
 
 #### Kinds of tag
 

@@ -35,7 +35,7 @@ def set_schema(schema: S.Schema) -> None:
     global KINDS, SCHEMA
     SCHEMA = schema
     KINDS = {name: {"label": k.label, "node_type": k.node_type, "root": k.root_relation != "none",
-                    "seeds": list(k.seeds), "help": k.help, "spec": k} for name, k in schema.kinds.items()}
+                    "seeds": [lab for lab, _, _ in S.seed_items(k)], "help": k.help, "spec": k} for name, k in schema.kinds.items()}
 
 
 set_schema(SCHEMA)
@@ -67,21 +67,47 @@ def relation_for_kind(kind: str | None) -> tuple[str, str] | None:
 
 
 def ensure_task_roots(onto: Ontology) -> int:
-    """Idempotently add the root classes and seeds to the shared layer. Returns
-    how many nodes were created."""
+    """Idempotently add each kind's root and seeds (with definitions) to the
+    shared layer. A seed with a parent is filed under it; a seed that is a
+    parent is a level-2 category. Seeds no longer in the schema are retired."""
     created = 0
-    for kind, k in KINDS.items():
-        if not k["root"]:
+    for kind, k in SCHEMA.kinds.items():
+        if k.root_relation == "none":
             continue
         rid = root_id(kind)
         if rid not in onto.nodes:
-            onto.add_node(rid, k["label"], "class", provenance=PROVENANCE, kind=kind)
+            onto.add_node(rid, k.label, "class", provenance=PROVENANCE, kind=kind)
             created += 1
-        for seed in k.get("seeds", []):
-            sid = seed_id(kind, seed)
+        items = S.seed_items(k)
+        parents = {p for _, _, p in items if p}
+        current = set()
+        for label, definition, parent in items:
+            sid = seed_id(kind, label); current.add(sid)
             if sid not in onto.nodes:
-                onto.add_node(sid, seed, "class", provenance=PROVENANCE, kind=kind)
+                onto.add_node(sid, label, k.node_type, provenance=PROVENANCE, kind=kind)
                 created += 1
-            if not onto.has_edge(sid, "is_a", rid):
-                onto.assert_edge(sid, "is_a", rid, layer=SHARED, provenance=PROVENANCE)
+            n = onto.nodes[sid]
+            n.status = "active"; n.method = "top_down"; n.level = 2 if label in parents else 1
+            if definition:
+                n.definition = definition
+        for label, _, parent in items:
+            sid = seed_id(kind, label)
+            target = seed_id(kind, parent) if parent else rid
+            rel = k.root_relation if not parent else ("is_a" if k.node_type == "class" else k.root_relation)
+            if target in onto.nodes and not onto.has_edge(sid, rel, target):
+                onto.assert_edge(sid, rel, target, layer=SHARED, provenance=PROVENANCE)
+        for nid, n in onto.nodes.items():
+            if nid.startswith(f"task:{kind}:") and nid not in current:
+                n.status = "retired"
     return created
+
+
+def dimension_of(onto: Ontology, nid: str, kind: str | None) -> str | None:
+    """The level-2 seed category a tag falls under within its kind (the stance
+    dimension), or the kind's root if none. Exclusivity is scoped to this."""
+    if not kind:
+        return None
+    for anc in onto.closure(nid, "is_a"):
+        if anc.startswith(f"task:{kind}:") and onto.nodes[anc].level >= 2:
+            return anc
+    return root_id(kind)

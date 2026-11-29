@@ -20,7 +20,6 @@ AUTOMATION = ("none", "propose", "bulk")
 CARRIERS = ("unit", "span", "subtree", "thread", "pair")
 NODE_TYPES = ("class", "individual", "event")
 ROOT_RELATIONS = ("is_a", "instance_of", "none")
-DEFAULT_DISCOURSE_RELATIONS = ["disputes", "supports", "elaborates", "asks", "restates", "concedes"]
 
 
 @dataclass
@@ -87,30 +86,121 @@ class Schema:
                    discourse_relations=list(d.get("discourse_relations", DEFAULT_DISCOURSE_RELATIONS)))
 
 
+SCHEMA_FORMAT = 2
+
+DEFAULT_DISCOURSE_RELATIONS = ["supports", "contradicts", "challenges", "elaborates", "answers", "restates",
+                               "redirects", "concedes", "accepts", "maintains"]
+# relations coded before format 2, mapped onto the current names when read
+RELATION_ALIASES = {"disputes": "contradicts", "asks": "challenges"}
+
+# Seeds are [label, definition] or [label, definition, parent-label]. A seed that
+# is another seed's parent is a level-2 category (a dimension); the rest are values.
+# Stance follows Du Bois (2007) and Mohammad et al. (2016): four dimensions, one
+# value per dimension per unit. Absence of a stance is no tag, never "neutral".
+STANCE_SEEDS = [
+    ["evaluative", "Orientation toward a target: favourable or not."],
+    ["supportive", "Favours the target.", "evaluative"],
+    ["opposed", "Disfavours the target.", "evaluative"],
+    ["neutral (evaluative)", "Explicitly takes neither side toward the target.", "evaluative"],
+    ["ambivalent", "Expresses both favour and disfavour toward the target.", "evaluative"],
+    ["epistemic", "Commitment to the truth of a proposition."],
+    ["accepting", "Treats the proposition as true.", "epistemic"],
+    ["skeptical", "Doubts the proposition without rejecting it.", "epistemic"],
+    ["rejecting", "Treats the proposition as false.", "epistemic"],
+    ["uncertain", "Expresses not knowing whether the proposition holds.", "epistemic"],
+    ["anticipatory", "Expectation about future outcomes."],
+    ["optimistic", "Expects good outcomes.", "anticipatory"],
+    ["pessimistic", "Expects bad outcomes.", "anticipatory"],
+    ["neutral (anticipatory)", "Expects no notable change for better or worse.", "anticipatory"],
+    ["mixed", "Expects both good and bad outcomes.", "anticipatory"],
+    ["deontic", "Orientation toward what ought to be done."],
+    ["obligatory", "Holds that it must be done.", "deontic"],
+    ["permissible", "Holds that it may be done.", "deontic"],
+    ["inadvisable", "Holds that it should not be done.", "deontic"],
+    ["prohibited", "Holds that it must not be done.", "deontic"],
+]
+# Communicative functions (speech acts; ISO 24617-2), node level.
+ROLE_SEEDS = [
+    ["assertion", "Presents a proposition as holding. A claim."],
+    ["question", "Solicits information or action from others."],
+    ["explanation", "Accounts for why or how something is so, including defining a term."],
+    ["prediction", "Presents an expectation about a future outcome."],
+    ["recommendation", "Advocates a course of action."],
+    ["testimony", "Reports personal experience or observation."],
+    ["social expression", "Performs an interpersonal act: thanks, greeting, acknowledgment, humour."],
+]
+# Exchange outcomes, on a branch (subtree) or a thread; one per carrier.
+OUTCOME_SEEDS = [
+    ["persuasion", "A participant changes position in response to another (the ChangeMyView 'delta')."],
+    ["partial persuasion", "A participant concedes part of another's position while keeping their own."],
+    ["consensus", "Participants converge on a shared position."],
+    ["dissensus", "Participants end in explicit, persistent disagreement."],
+    ["unresolved", "The exchange stops without convergence or explicit disagreement."],
+]
+
+
 def default_schema() -> Schema:
-    """The six kinds of the AI-discourse study, as the shipped default."""
+    """Version 1 of the AI-discourse study schema."""
     s = Schema()
     s.kinds = {
         "topic": KindSpec("Topic", "class", levels=3, attach_levels=[1, 2], exclusive=False, carriers=["unit", "thread"],
-                          admission="gated", root_relation="none", automation="bulk",
-                          help="What the unit is about. Anchors to FAST concepts."),
+                          admission="gated", root_relation="none",
+                          help="What is being discussed. Anchors to FAST concepts."),
         "actor": KindSpec("Actor", "individual", levels=1, attach_levels=[1], exclusive=False, carriers=["unit"],
-                          admission="open", root_relation="none", automation="bulk", definition_required=False,
-                          help="A specific person, organisation or system that is implicated."),
+                          admission="open", root_relation="none", definition_required=False,
+                          help="Who or what is implicated: a specific person, organisation or system."),
         "stance": KindSpec("Stance", "class", levels=2, attach_levels=[1], exclusive=True, carriers=["unit"],
-                           admission="gated", root_relation="is_a", automation="propose",
-                           help="How the speaker leans toward the topic. One per unit."),
+                           admission="gated", root_relation="is_a", seeds=[list(x) for x in STANCE_SEEDS],
+                           help="The position the speaker takes toward something (Du Bois 2007). Four dimensions; "
+                                "one value per dimension per unit."),
         "frame": KindSpec("Frame", "class", levels=2, attach_levels=[1, 2], exclusive=False, carriers=["unit", "subtree"],
-                          admission="gated", root_relation="is_a", automation="none",
-                          help="The lens the unit uses. Coded by hand."),
+                          admission="gated", root_relation="is_a",
+                          help="In what terms the subject is understood: problem, cause, evaluation, remedy (Entman 1993). Not predefined."),
         "discursive_role": KindSpec("Discursive role", "class", levels=1, attach_levels=[1], exclusive=False, carriers=["unit"],
-                                    admission="closed", root_relation="is_a", automation="propose",
-                                    seeds=["claim", "anecdote", "evidence-citing", "question", "joke or irony", "meta-comment"],
-                                    help="What kind of move the unit makes. Relational roles (counter-claim) are discourse relations, not tags."),
+                                    admission="gated", root_relation="is_a", seeds=[list(x) for x in ROLE_SEEDS],
+                                    help="What the unit does in the discourse (Searle 1969; ISO 24617-2). Relations to other "
+                                         "units, such as contradicts or accepts, are coded between units in the thread view."),
+        "outcome": KindSpec("Outcome", "class", levels=1, attach_levels=[1], exclusive=True, carriers=["subtree", "thread"],
+                            admission="gated", root_relation="is_a", definition_required=True, seeds=[list(x) for x in OUTCOME_SEEDS],
+                            help="How an exchange ended, on a branch or a thread (Tan et al. 2016; deliberation research). One per carrier."),
         "event": KindSpec("Event", "event", levels=1, attach_levels=[1], exclusive=False, carriers=["unit", "thread"],
-                          admission="open", root_relation="instance_of", automation="propose", definition_required=False,
+                          admission="open", root_relation="instance_of", definition_required=False,
                           help="A datable happening the unit is anchored to."),
     }
+    return s
+
+
+def seed_items(spec) -> list[tuple[str, str | None, str | None]]:
+    """Seeds as (label, definition, parent_label); accepts plain strings."""
+    out = []
+    for x in spec.seeds:
+        if isinstance(x, (list, tuple)):
+            out.append((str(x[0]), str(x[1]) if len(x) > 1 and x[1] else None, str(x[2]) if len(x) > 2 and x[2] else None))
+        else:
+            out.append((str(x), None, None))
+    return out
+
+
+def migrate(s: Schema, raw: dict) -> Schema:
+    """Bring a schema saved before SCHEMA_FORMAT up to date: the canonical
+    stance, discursive-role and outcome vocabularies and the discourse
+    relations replace the earlier placeholders; researcher-added kinds,
+    levels, admission and exclusivity choices are kept."""
+    if int(raw.get("schema_format", 1)) >= SCHEMA_FORMAT:
+        return s
+    d = default_schema()
+    for name in ("stance", "discursive_role", "outcome"):
+        if name in s.kinds:
+            s.kinds[name].seeds = d.kinds[name].seeds
+            s.kinds[name].help = d.kinds[name].help
+            if s.kinds[name].admission == "closed":
+                s.kinds[name].admission = "gated"
+        else:
+            s.kinds[name] = d.kinds[name]
+    s.kinds["stance"].exclusive = True
+    if "frame" in s.kinds:
+        s.kinds["frame"].help = d.kinds["frame"].help
+    s.discourse_relations = list(DEFAULT_DISCOURSE_RELATIONS)
     return s
 
 
@@ -122,7 +212,8 @@ def load_schema(path: Path | None = None) -> Schema:
     p = path or schema_path()
     if p.exists():
         try:
-            return Schema.from_dict(json.loads(p.read_text()))
+            raw = json.loads(p.read_text())
+            return migrate(Schema.from_dict(raw), raw)
         except Exception:
             pass
     return default_schema()
@@ -136,5 +227,6 @@ def save_schema(s: Schema, path: Path | None = None) -> Schema:
     s.version += 1
     s.updated = datetime.now(timezone.utc).isoformat()
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(s.to_dict(), indent=2))
+    d = s.to_dict(); d["schema_format"] = SCHEMA_FORMAT
+    p.write_text(json.dumps(d, indent=2))
     return s

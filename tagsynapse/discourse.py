@@ -19,14 +19,20 @@ import pandas as pd
 from . import config
 
 EDGE_COLS = ["timestamp", "user", "subreddit_key", "corpus_path", "src_row_id", "dst_row_id", "relation", "note", "action"]
-DEFAULT_RELATIONS = ["disputes", "supports", "elaborates", "asks", "restates", "concedes"]
+DEFAULT_RELATIONS = ["supports", "contradicts", "challenges", "elaborates", "answers", "restates",
+                     "redirects", "concedes", "accepts", "maintains"]
+RELATION_ALIASES = {"disputes": "contradicts", "asks": "challenges"}
 RELATION_HELP = {
-    "disputes": "the reply attacks or rejects the parent's claim",
-    "supports": "the reply backs the parent's claim with agreement, reasons or evidence",
-    "elaborates": "the reply adds detail or qualification without taking a side",
-    "asks": "the reply requests clarification, evidence or definition",
-    "restates": "the two units say the same thing in other words",
-    "concedes": "the reply partially accepts a dispute",
+    "supports": "backs the target with agreement, reasons, evidence or an example",
+    "contradicts": "advances a position incompatible with the target's (a counter-claim)",
+    "challenges": "calls the target or its justification into question without asserting the opposite",
+    "elaborates": "extends, qualifies or clarifies the target without taking a side",
+    "answers": "supplies what the target asked for",
+    "restates": "says what the target says in other words",
+    "redirects": "shifts the discussion away from the target's focus",
+    "concedes": "grants part of the target's point (partly persuaded)",
+    "accepts": "takes on the target's position after a challenge (persuaded)",
+    "maintains": "reaffirms its own earlier position against the target (not persuaded)",
 }
 
 
@@ -128,14 +134,18 @@ def rank_threads(rows, df: pd.DataFrame, agg: str = "sum_top3") -> pd.DataFrame:
 
 
 def load_edges(path: Path | None = None) -> pd.DataFrame:
+    from .store import read_log
     p = path or edges_path()
     if not Path(p).exists():
         return pd.DataFrame(columns=EDGE_COLS)
-    df = pd.read_csv(p)
+    df = read_log(p, EDGE_COLS)
+    for c in ("src_row_id", "dst_row_id"):
+        df[c] = pd.to_numeric(df[c], errors="coerce").fillna(-1).astype(int)
     for c in EDGE_COLS:
         if c not in df.columns:
             df[c] = "" if c != "action" else "assert"
     df["action"] = df["action"].fillna("assert").replace("", "assert")
+    df["relation"] = df["relation"].replace(RELATION_ALIASES)
     return df
 
 
@@ -166,8 +176,8 @@ def code_relation(user: str, subreddit_key: str, corpus_path: str, src_row_id: i
     row = {"timestamp": datetime.now(timezone.utc).isoformat(), "user": user or "anonymous", "subreddit_key": subreddit_key,
            "corpus_path": corpus_path, "src_row_id": int(src_row_id), "dst_row_id": int(dst_row_id), "relation": relation,
            "note": note or "", "action": action}
-    Path(p).parent.mkdir(parents=True, exist_ok=True)
-    pd.DataFrame([row], columns=EDGE_COLS).to_csv(p, mode="a", header=not Path(p).exists(), index=False)
+    from .store import append_log
+    append_log(p, [row], EDGE_COLS)
     verb = "Recorded" if action == "assert" else "Removed"
     return True, f"{verb}: unit {src_row_id} {relation} unit {dst_row_id}."
 

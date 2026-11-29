@@ -74,9 +74,9 @@ def test_replay_restores_user_assertions(tmp_path):
 
 def test_task_roots_seeded_and_create_tag_files_under_kind(tmp_path):
     o = _onto(tmp_path)
-    assert "task:discursive_role" in o.nodes and "task:discursive_role:claim" in o.nodes
-    assert "task:discursive_role" in o.closure("task:discursive_role:claim", "is_a")
-    nid, created, msgs = kb.create_tag(o, "a", "skeptical", "stance")
+    assert "task:discursive_role" in o.nodes and "task:discursive_role:assertion" in o.nodes
+    assert "task:discursive_role" in o.closure("task:discursive_role:assertion", "is_a")
+    nid, created, msgs = kb.create_tag(o, "a", "doomerish", "stance")
     assert created and o.nodes[nid].kind == "stance" and "task:stance" in o.closure(nid, "is_a")
     nid2, created2, _ = kb.create_tag(o, "a", "GPT-4 release", "event")
     assert str(o.nodes[nid2].node_type) == "event" and "task:event" in o.closure(nid2, "instance_of")
@@ -145,7 +145,7 @@ def test_vocabulary_search_and_hint(tmp_path):
     kb.create_tag(o, "a", "AI Replacement of Human Relationships", "topic")
     kb.create_tag(o, "a", "doomer", "stance")
     v = kb.vocabulary(o)
-    assert set(v["label"]) >= {"AI Replacement of Human Relationships", "doomer", "claim"}
+    assert set(v["label"]) >= {"AI Replacement of Human Relationships", "doomer", "assertion"}
     assert "Artificial intelligence" not in set(v["label"])
     assert set(kb.search_fast(o, "intellig")) == {"Artificial intelligence", "Intelligent agents"}
     assert kb.search_fast(o, "software agents") == ["Intelligent agents"]
@@ -157,24 +157,24 @@ def test_vocabulary_search_and_hint(tmp_path):
 
 def test_top_down_definition_rename_retire_merge_and_replay(tmp_path):
     o = _onto(tmp_path); p = tmp_path / "a.csv"
-    nid, created, _ = kb.create_tag(o, "a", "techno-optimism", "stance", method="top_down", definition="Speaker expects AI to improve outcomes.")
+    nid, created, _ = kb.create_tag(o, "a", "techno-utopian", "stance", method="top_down", definition="Speaker expects AI to improve outcomes.")
     assert created and o.nodes[nid].method == "top_down" and o.nodes[nid].definition.startswith("Speaker")
-    ok, _ = kb.rename_tag(o, "a", "techno-optimism", "optimistic")
-    assert ok and o.nodes[nid].label == "optimistic" and "techno-optimism" in o.nodes[nid].alt_labels
-    assert kb.resolve(o, "techno-optimism") == nid
+    ok, _ = kb.rename_tag(o, "a", "techno-utopian", "utopian")
+    assert ok and o.nodes[nid].label == "utopian" and "techno-utopian" in o.nodes[nid].alt_labels
+    assert kb.resolve(o, "techno-utopian") == nid
     kb.create_tag(o, "a", "hopeful", None)
-    ok, msg = kb.merge_tags(o, "a", "hopeful", "optimistic")
+    ok, msg = kb.merge_tags(o, "a", "hopeful", "utopian")
     assert ok and o.nodes[kb.resolve(o, "hopeful")].status == "retired"
     assert "hopeful" in o.nodes[nid].alt_labels
     assert "hopeful" not in set(kb.vocabulary(o)["label"]) and "hopeful" in set(kb.vocabulary(o, include_retired=True)["label"])
-    dec, _ = kb.assert_user(o, "a", "optimistic", "is_a", "Stance", path=p)
+    dec, _ = kb.assert_user(o, "a", "utopian", "is_a", "Stance", path=p)
     assert dec and "task:stance" in o.closure(nid, "is_a")
-    ok, _ = kb.retract_relation(o, "a", "optimistic", "is_a", "Stance")
+    ok, _ = kb.retract_relation(o, "a", "utopian", "is_a", "Stance")
     assert ok and "task:stance" not in o.closure(nid, "is_a")
     o2 = kb.load_ontology(tmp_path / "n.csv", tmp_path / "e.csv", p)
-    n2 = kb.resolve(o2, "optimistic")
-    assert n2 == nid and o2.nodes[n2].label == "optimistic" and o2.nodes[n2].method == "top_down"
+    n2 = kb.resolve(o2, "utopian")
+    assert n2 == nid and o2.nodes[n2].label == "utopian" and o2.nodes[n2].method == "top_down"
     assert o2.nodes[n2].definition.startswith("Speaker")
     assert o2.nodes[kb.resolve(o2, "hopeful")].status == "retired"
     assert "task:stance" not in o2.closure(n2, "is_a")
-    assert any(r["relation"] == "equivalent" for r in kb.relations_of(o2, "optimistic"))
+    assert any(r["relation"] == "equivalent" for r in kb.relations_of(o2, "utopian"))

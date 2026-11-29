@@ -38,6 +38,17 @@ from tagsynapse import coding
 from tagsynapse import discourse
 from tagsynapse import task_ontology as _T
 from tagsynapse import schema as _S
+
+
+def _applicable(vocab):
+    """Only tags that may be applied to data: drop category levels a kind does not attach at (e.g. stance dimensions)."""
+    if vocab is None or vocab.empty:
+        return vocab
+    keep = [(_T.spec(k) is None) or (int(l) in _T.spec(k).attach_levels) for k, l in zip(vocab["kind"], vocab["level"])]
+    return vocab[keep]
+
+
+from tagsynapse.store import read_log as _read_log
 kb.T = _T
 from tagsynapse.guide import GUIDE_MD
 from tagsynapse.relations import relation_bucket as _relation_bucket, RELATIONS as _RELATIONS
@@ -1819,12 +1830,12 @@ def render_tag_entry(df, row, base_key, subreddit_key, corpus_path, model,
             if onto is None:
                 st.caption("Vocabulary not available until the ontology is built.")
             else:
-                vocab = kb.vocabulary(onto)
+                vocab = _applicable(kb.vocabulary(onto))
                 existing = set(get_tags_for_doc(subreddit_key, corpus_path, int(row["row_id"])))
                 if vocab.empty:
                     st.caption("No task vocabulary yet. Create tags in Guided or Ontologist; they appear here for everyone to reuse.")
                 else:
-                    kinds_present = [k for k in ["topic", "actor", "stance", "frame", "discursive_role", "event", ""] if (vocab["kind"] == k).any()]
+                    kinds_present = [k for k in list(kb.T.KINDS.keys()) + [""] if (vocab["kind"] == k).any()]
                     kind_filter = st.multiselect("Show kinds", kinds_present, default=kinds_present,
                                                  format_func=lambda k: k or "(no kind)", key=f"apply_kinds_{base_key}")
                     pool = vocab[vocab["kind"].isin(kind_filter)]
@@ -1936,17 +1947,22 @@ def render_tag_entry(df, row, base_key, subreddit_key, corpus_path, model,
             new_tags_o = st.text_input("New tag(s), comma-separated", key=f"tag_input_o_{base_key}",
                                        placeholder="e.g. attention head")
             kind_o = _kind_select(f"kind_o_{base_key}")
-            c1, c2 = st.columns([1, 1])
-            with c1:
-                type_o = st.radio("The new tag is a…", ["class", "individual", "event"], horizontal=True,
-                                  index=["class", "individual", "event"].index(kb.T.node_type_for_kind(kind_o)),
-                                  key=f"newtag_type_{base_key}")
-            with c2:
-                rel_o = st.selectbox("…and it", list(kb.USER_RELATIONS.keys()),
-                                     format_func=lambda k: kb.USER_RELATIONS[k], key=f"rel_{base_key}")
-            target_o = st.text_input("this concept (a FAST heading, a task category, or a user tag; blank = none)",
-                                     key=f"parent_tag_input_{base_key}", placeholder="e.g. transformer")
-            st.caption("Repeat with another relation/target to give the tag several relations.")
+            spec_o = kb.T.spec(kind_o)
+            if spec_o:
+                root_rel = spec_o.root_relation
+                st.caption(f"A {spec_o.label} tag is a **{spec_o.node_type}**"
+                           + (f", filed automatically as *{kb.USER_RELATIONS[root_rel]}* **{spec_o.label}**." if root_rel != "none" else "; it attaches to FAST or other tags through the relation below."))
+                type_o = spec_o.node_type
+            else:
+                type_o = st.radio("No kind chosen: the tag is a…", ["class", "individual", "event"], horizontal=True,
+                                  key=f"newtag_type_{base_key}",
+                                  help="class = a kind of thing · individual = one specific thing · event = one happening")
+            c1, c2 = st.columns([1, 2])
+            rel_o = c1.selectbox("Relate it to a specific tag (optional)", list(kb.USER_RELATIONS.keys()),
+                                 format_func=lambda k: kb.USER_RELATIONS[k], key=f"rel_{base_key}")
+            target_o = c2.text_input("which tag", key=f"parent_tag_input_{base_key}",
+                                     placeholder="e.g. skeptical, transformer, or a FAST heading; blank = no relation")
+            st.caption("The kind already places the tag. Use this only for a relation to a particular tag: doomer is a kind of skeptical; attention head is part of transformer.")
             raw_o = [t.strip() for t in str(new_tags_o or "").split(",") if t.strip()]
 
             if st.button("Add tag(s)", key=f"add_o_{base_key}"):
@@ -2047,7 +2063,8 @@ def tab_ontology(onto, user: str | None):
 
     try:
         if config.USER_ASSERTIONS_PATH.exists():
-            log = pd.read_csv(config.USER_ASSERTIONS_PATH)
+            log = _read_log(config.USER_ASSERTIONS_PATH, kb.ASSERTION_COLS)
+            log["accepted"] = log["accepted"].astype(str).str.lower().isin(["true", "1"])
             acc = int(log["accepted"].sum()); ref = int((~log["accepted"].astype(bool)).sum())
             refusals = Counter(v for vs in log.loc[~log["accepted"].astype(bool), "violations"].dropna() for v in str(vs).split("|") if v)
             st.caption(f"Assertions: {acc} accepted, {ref} refused" + (f" ({', '.join(f'{k} {v}' for k, v in refusals.most_common())})" if refusals else ""))
@@ -2127,7 +2144,7 @@ def tab_ontology(onto, user: str | None):
     # ---------------- assertion log ----------------
     with st.expander("Assertion log", expanded=False):
         if config.USER_ASSERTIONS_PATH.exists():
-            log = pd.read_csv(config.USER_ASSERTIONS_PATH).sort_values("timestamp", ascending=False)
+            log = _read_log(config.USER_ASSERTIONS_PATH, kb.ASSERTION_COLS).sort_values("timestamp", ascending=False)
             st.dataframe(log[["timestamp", "user", "src_label", "relation", "dst_label", "accepted", "promoted", "violations"]],
                          use_container_width=True, hide_index=True)
         else:
@@ -2160,7 +2177,7 @@ def tab_ontology(onto, user: str | None):
     pl = config.PROPOSAL_LOG_PATH
     if pl.exists():
         try:
-            plog = pd.read_csv(pl)
+            plog = _read_log(pl, kb.PROPOSAL_COLS); plog["accepted"] = plog["accepted"].astype(str).str.lower().isin(["true", "1"])
             by_src = plog.groupby("source")["accepted"].agg(["mean", "size"]).rename(columns={"mean": "acceptance", "size": "shown"})
             st.caption("Proposal acceptance by source: " + ", ".join(f"{i} {r.acceptance:.0%} of {int(r.shown)}" for i, r in by_src.iterrows()))
         except Exception:
@@ -2339,11 +2356,10 @@ def tab_vocabulary(onto, df, subreddit_key, corpus_path):
                 defreq = c2.checkbox("definition required", value=k.definition_required, key=f"sch_df_{name}")
                 admission = c3.selectbox("admission", list(_S.ADMISSION), index=_S.ADMISSION.index(k.admission), key=f"sch_ad_{name}",
                                          help="closed: only top-down tags · open: anyone creates, shared at once · gated: created in your layer, shared at k coders")
-                automation = c3.selectbox("automation", list(_S.AUTOMATION), index=_S.AUTOMATION.index(k.automation), key=f"sch_au_{name}")
                 carriers = st.multiselect("attaches to", list(_S.CARRIERS), default=k.carriers, key=f"sch_ca_{name}",
                                           help="unit today; span, subtree, thread and pair arrive with the thread view")
                 new_specs[name] = _S.KindSpec(k.label, k.node_type, int(levels), sorted(attach) or [1], bool(exclusive), carriers or ["unit"],
-                                              admission, k.root_relation, k.width_warn, bool(defreq), automation, list(k.seeds), k.help)
+                                              admission, k.root_relation, k.width_warn, bool(defreq), k.automation, list(k.seeds), k.help)
         st.markdown("**Add a kind**")
         a1, a2, a3, a4 = st.columns([1.2, 1, 1, 1])
         nk_label = a1.text_input("label", key="sch_new_label", placeholder="e.g. Emotion")
@@ -2398,6 +2414,7 @@ def tab_vocabulary(onto, df, subreddit_key, corpus_path):
             if int(v_level) != 1:
                 kb.set_level(onto, who, v_label.strip(), int(v_level))
             st.success(("Created" if created else "Updated") + f" '{onto.nodes[nid].label}' (level {v_level}).")
+            st.session_state.pop("voc_kind", None)      # do not carry the kind over to the next definition
             for m in msgs:
                 st.info("✓ " + m)
             if v_rel != "(none)" and v_parent.strip():
@@ -2472,6 +2489,19 @@ def tab_vocabulary(onto, df, subreddit_key, corpus_path):
                 if r4.button("Remove", key="voc_drop_btn"):
                     rel, dst = drop.split(" → ", 1)
                     ok, msg = kb.retract_relation(onto, who, target, rel, dst); (st.success if ok else st.warning)(msg)
+            kind_opts = ["(no kind)"] + list(kb.T.KINDS.keys())
+            cur_kind = node.kind if node.kind in kb.T.KINDS else "(no kind)"
+            k1, k2, k3 = st.columns([2, 1.3, 1])
+            new_kind = k1.selectbox("Kind", kind_opts, index=kind_opts.index(cur_kind), key="voc_kind_edit",
+                                    format_func=lambda k: k if k == "(no kind)" else kb.T.KINDS[k]["label"],
+                                    help="Re-files the tag under the new kind's root; other relations and assignments stay.")
+            implied = kb.T.spec(new_kind).node_type if new_kind != "(no kind)" else None
+            types = ["class", "individual", "event"]
+            new_type = k2.selectbox("Type", types, index=types.index(implied or str(node.node_type)), key="voc_type_edit",
+                                    disabled=implied is not None, help="Set by the kind; choose freely only for a tag with no kind.")
+            if (new_kind != cur_kind or new_type != str(node.node_type)) and k3.button("Re-file", key="voc_kind_btn"):
+                ok, msg = kb.set_kind(onto, who, target, None if new_kind == "(no kind)" else new_kind, new_type)
+                (st.success if ok else st.warning)(msg)
             spec_t = _T.spec(node.kind)
             lv_top = spec_t.levels if spec_t else 3
             lv = st.selectbox("Level", list(range(1, lv_top + 1)), index=min(node.level, lv_top) - 1, key="voc_lv_edit",
@@ -2545,7 +2575,7 @@ def render_thread(df, thread_id, subreddit_key, corpus_path, hit_row_ids=None, k
 
     st.markdown("---")
     if onto is not None:
-        vocab = kb.vocabulary(onto)
+        vocab = _applicable(kb.vocabulary(onto))
         c1, c2, c3 = st.columns([2, 1, 1])
         labels = [f"{v.label}  ·  {v.kind or 'no kind'}" for v in vocab.itertuples()] if not vocab.empty else []
         picked = c1.multiselect("Apply tags to the selected units", labels, key=f"{key_prefix}_apply_{thread_id}")
@@ -2589,6 +2619,10 @@ def render_thread(df, thread_id, subreddit_key, corpus_path, hit_row_ids=None, k
                          st.session_state.get("_model"), *st.session_state.get("_suggest_ctx", (None, None, None, None, None)), load_gnn_predictions())
 
 
+def _score_label(agg: str) -> str:
+    return {"sum_top3": "sum of top-3 unit scores", "max": "best unit score", "mean": "mean unit score"}.get(agg, "score")
+
+
 def render_thread_results(df, rows, subreddit_key, corpus_path):
     """Thread-mode results: rank threads from unit hits, open each as a tree."""
     agg = st.radio("Rank threads by", ["sum_top3", "max", "mean"], horizontal=True, key="thread_agg",
@@ -2600,7 +2634,7 @@ def render_thread_results(df, rows, subreddit_key, corpus_path):
     st.caption(f"{len(ranked)} threads from {len(rows)} matching units.")
     for i, t in ranked.head(25).iterrows():
         when = t["created_dt"].strftime("%Y-%m") if pd.notna(t["created_dt"]) else ""
-        with st.expander(f"#{i+1} · {t['title'][:90]}  ·  {t['n_hits']} hits / {t['n_units']} units  ·  score {t['score']:.2f}  ·  {when}", expanded=(i == 0)):
+        with st.expander(f"#{i+1} · {t['title'][:90]}  ·  {t['n_hits']} hits / {t['n_units']} units  ·  {_score_label(agg)} {t['score']:.2f}  ·  {when}", expanded=(i == 0)):
             render_thread(df, t["thread_id"], subreddit_key, corpus_path, hit_row_ids=t["hit_row_ids"], key_prefix=f"res{i}")
 
 
@@ -2686,6 +2720,8 @@ def tab_semantic_search(
                 else:
                     show = found[["title", "created_dt", "n_comments", "max_depth", "n_authors", "n_hits", "score"]].copy()
                     show["created_dt"] = pd.to_datetime(show["created_dt"]).dt.strftime("%Y-%m")
+                    show = show.rename(columns={"score": _score_label(f_agg) + (" (cosine)" if f_mode.startswith("Dense") else " (BM25)"),
+                                                "n_hits": "matching units", "max_depth": "depth", "n_comments": "comments", "n_authors": "authors"})
                     st.caption(f"{len(found)} threads match.")
                     st.dataframe(show.head(50), use_container_width=True, hide_index=True)
                     st.session_state["_model"] = model

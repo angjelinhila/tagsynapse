@@ -23,6 +23,7 @@ from . import task_ontology as T
 from . import schema as S
 from .ontology import Ontology, SHARED, Decision, overlay
 from .relations import NodeType
+from .store import read_log, append_log
 
 NODE_COLS = ["timestamp", "user", "node_id", "label", "node_type", "kind", "definition", "status", "method", "alt_labels", "level"]
 
@@ -92,7 +93,7 @@ def replay_nodes(onto: Ontology, path: Path) -> int:
     relation would otherwise be lost on restart)."""
     if not Path(path).exists():
         return 0
-    df = pd.read_csv(path)
+    df = read_log(path, NODE_COLS)
     n = 0
     for r in df.itertuples(index=False):
         g = lambda k, default=None: (default if (not hasattr(r, k) or pd.isna(getattr(r, k))) else str(getattr(r, k)))
@@ -102,6 +103,8 @@ def replay_nodes(onto: Ontology, path: Path) -> int:
             n += 1
         node = onto.nodes[nid]
         node.label = str(r.label)                      # renames replay in order; the last one wins
+        if g("node_type"):
+            node.node_type = NodeType(g("node_type"))
         if g("kind"): node.kind = g("kind")
         if g("definition") is not None: node.definition = g("definition")
         if g("status"): node.status = g("status")
@@ -120,10 +123,10 @@ def replay_assertions(onto: Ontology, path: Path) -> int:
     graph, in order, through the checker. Returns how many were re-applied."""
     if not Path(path).exists():
         return 0
-    df = pd.read_csv(path)
+    df = read_log(path, ASSERTION_COLS)
     n = 0
     for r in df.itertuples(index=False):
-        if not bool(r.accepted):
+        if str(r.accepted).lower() not in ("true", "1"):
             continue
         action = str(getattr(r, "action", "assert") or "assert")
         src = onto.nodes.get(str(getattr(r, "src_id", ""))) and str(r.src_id) or None
@@ -134,12 +137,13 @@ def replay_assertions(onto: Ontology, path: Path) -> int:
             src, dst = resolve(onto, str(r.src_label)), resolve(onto, str(r.dst_label))
         if not (src and dst):
             continue
+        r_promoted = str(getattr(r, "promoted", "")).lower() in ("true", "1")
         if action == "retract":
             onto.retract(src, str(r.relation), dst, layer=SHARED)
             onto.retract(src, str(r.relation), dst, layer=overlay(str(r.user)))
             continue
         dec = onto.propose(str(r.user), src, str(r.relation), dst)
-        if dec and bool(r.promoted):
+        if dec and r_promoted:
             onto.promote(src, str(r.relation), dst, min_users=0, provenance=f"user:{r.user}")
         n += int(bool(dec))
     return n
@@ -206,8 +210,7 @@ def _log_node(onto: Ontology, nid: str, user: str, path: Path | None = None) -> 
     row = {"timestamp": datetime.now(timezone.utc).isoformat(), "user": user, "node_id": nid,
            "label": n.label, "node_type": str(n.node_type), "kind": n.kind, "definition": n.definition,
            "status": n.status, "method": n.method, "alt_labels": "|".join(sorted(n.alt_labels)) or None, "level": n.level}
-    Path(path).parent.mkdir(parents=True, exist_ok=True)
-    pd.DataFrame([row], columns=NODE_COLS).to_csv(path, mode="a", header=not Path(path).exists(), index=False)
+    append_log(path, [row], NODE_COLS)
 
 
 def _ensure_node(onto: Ontology, label: str, node_type: str, user: str, kind: str | None = None,
@@ -259,6 +262,47 @@ def create_tag(onto: Ontology, user: str, label: str, kind: str | None = None,
     return nid, not existed, msgs
 
 
+def set_kind(onto: Ontology, user: str, label: str, new_kind: str | None, new_type: str | None = None) -> tuple[bool, str]:
+    """Re-file a tag: retract the old kind's automatic root relation, change
+    kind (and node type, if the new kind requires another type or one is
+    given), assert the new root relation. Every other relation and every
+    assignment stays. A type change is re-validated against all the tag's
+    edges and refused, with reasons, if any would break."""
+    nid = resolve(onto, label)
+    if not nid or not nid.startswith("user:"):
+        return False, "Only user-created tags can be re-filed."
+    node = onto.nodes[nid]
+    new_spec = T.spec(new_kind)
+    if new_kind and new_spec is None:
+        return False, f"Unknown kind '{new_kind}'."
+    target_type = new_spec.node_type if new_spec else (new_type or str(node.node_type))
+    old_kind, old_type = node.kind, str(node.node_type)
+    old_auto = T.relation_for_kind(old_kind)
+    had_auto = bool(old_auto and onto.has_edge(nid, old_auto[0], old_auto[1]))
+    if had_auto:
+        onto.retract(nid, old_auto[0], old_auto[1], layer=SHARED)
+    if target_type != old_type:
+        dec = onto.retype(nid, target_type, provenance=f"curator:{user}")
+        if not dec:
+            if had_auto:
+                onto.assert_edge(nid, old_auto[0], old_auto[1], layer=SHARED, provenance=f"user:{user}")
+            bad = "; ".join(f"{v[0]} {v[1]} {v[2]}" for v in dec.violations[:3])
+            return False, f"Cannot make '{node.label}' a {target_type}: these relations would break ({bad}). Remove them first."
+    if had_auto:
+        _log_action(onto, user, nid, old_auto[0], old_auto[1], "retract")
+    node.kind = new_kind
+    msgs = []
+    new_auto = T.relation_for_kind(new_kind)
+    if new_auto:
+        dec = onto.assert_edge(nid, new_auto[0], new_auto[1], layer=SHARED, provenance=f"user:{user}")
+        if dec:
+            _log_action(onto, user, nid, new_auto[0], new_auto[1], "assert")
+            msgs.append(f"{USER_RELATIONS[new_auto[0]]} {onto.nodes[new_auto[1]].label}")
+    _log_node(onto, nid, user)
+    what = new_spec.label if new_spec else "tag with no kind"
+    return True, f"'{node.label}' is now a {what} ({target_type})" + (f", {'; '.join(msgs)}" if msgs else "") + "."
+
+
 def set_level(onto: Ontology, user: str, label: str, level: int) -> tuple[bool, str]:
     """Move a tag between abstraction levels within its kind (code -> category -> theme)."""
     nid = resolve(onto, label)
@@ -279,11 +323,14 @@ def check_assignment(onto: Ontology, labels: list[str], existing: list[str]) -> 
     kind's attach_levels, and an exclusive kind admits one tag per carrier.
     Returns (labels that may be applied, messages for the ones that may not)."""
     ok, msgs = [], []
-    kinds_present = {}
+    held: dict[str, list[str]] = {}          # dimension id -> labels already on the carrier
+    def dim(nid):
+        n = onto.nodes[nid]
+        return T.dimension_of(onto, nid, n.kind)
     for lab in existing:
         nid = resolve(onto, lab)
-        if nid and onto.nodes[nid].kind:
-            kinds_present.setdefault(onto.nodes[nid].kind, []).append(onto.nodes[nid].label)
+        if nid and onto.nodes[nid].kind and T.spec(onto.nodes[nid].kind) and T.spec(onto.nodes[nid].kind).exclusive:
+            held.setdefault(dim(nid), []).append(onto.nodes[nid].label)
     for lab in labels:
         nid = resolve(onto, lab)
         if not nid:
@@ -292,13 +339,15 @@ def check_assignment(onto: Ontology, labels: list[str], existing: list[str]) -> 
         spec = T.spec(node.kind)
         if node.status == "retired":
             msgs.append(f"'{node.label}' is retired; restore it in the Vocabulary tab to use it."); continue
-        if spec and node.level not in spec.attach_levels and nid.startswith("user:"):
-            msgs.append(f"'{node.label}' is a level-{node.level} {spec.label.lower()}; this kind attaches at level {', '.join(map(str, spec.attach_levels))} only."); continue
+        if spec and node.level not in spec.attach_levels:
+            msgs.append(f"'{node.label}' is a level-{node.level} {spec.label.lower()} category; apply one of its values instead."); continue
         if spec and spec.exclusive:
-            held = kinds_present.get(node.kind, [])
-            if held and node.label not in held:
-                msgs.append(f"'{node.label}': {spec.label} is one per unit and this unit already has '{held[0]}'. Remove it first."); continue
-            kinds_present.setdefault(node.kind, []).append(node.label)
+            d = dim(nid)
+            already = [h for h in held.get(d, []) if h != node.label]
+            if already:
+                scope = onto.nodes[d].label if d in onto.nodes else spec.label
+                msgs.append(f"'{node.label}': one {scope.lower()} value per unit, and this one already has '{already[0]}'. Remove it first."); continue
+            held.setdefault(d, []).append(node.label)
         ok.append(lab)
     return ok, msgs
 
@@ -391,8 +440,7 @@ def log_proposals(user: str, label: str, src_type: str, kind: str | None, shown:
              "kind": kind, "target_label": p["target_label"], "target_id": p["target_id"], "relation": p["relation"],
              "score": round(float(p["score"]), 4), "source": p["source"],
              "accepted": p["target_label"] in acc, "accepted_as": acc.get(p["target_label"], "")} for p in shown]
-    Path(path).parent.mkdir(parents=True, exist_ok=True)
-    pd.DataFrame(rows, columns=PROPOSAL_COLS).to_csv(path, mode="a", header=not Path(path).exists(), index=False)
+    append_log(path, rows, PROPOSAL_COLS)
 
 
 def apply_typing(props: list[dict], typed: dict[str, dict], *, min_prob: float = 0.5, max_none: float = 0.8) -> list[dict]:
@@ -443,8 +491,7 @@ def assert_user(onto: Ontology, user: str, src_label: str, relation: str, dst_la
            "dst_type": str(onto.nodes[dst].node_type), "src_id": src, "dst_id": dst,
            "accepted": bool(dec), "promoted": promoted, "violations": "|".join(v[0] for v in dec.violations),
            "action": "assert"}
-    Path(path).parent.mkdir(parents=True, exist_ok=True)
-    pd.DataFrame([row], columns=ASSERTION_COLS).to_csv(path, mode="a", header=not Path(path).exists(), index=False)
+    append_log(path, [row], ASSERTION_COLS)
     return dec, msg
 
 
@@ -455,8 +502,7 @@ def _log_action(onto, user, src, rel, dst, action, path=None):
            "relation": rel, "dst_label": onto.nodes[dst].label, "src_type": str(onto.nodes[src].node_type),
            "dst_type": str(onto.nodes[dst].node_type), "src_id": src, "dst_id": dst, "accepted": True,
            "promoted": True, "violations": "", "action": action}
-    Path(path).parent.mkdir(parents=True, exist_ok=True)
-    pd.DataFrame([row], columns=ASSERTION_COLS).to_csv(path, mode="a", header=not Path(path).exists(), index=False)
+    append_log(path, [row], ASSERTION_COLS)
 
 
 def retract_relation(onto: Ontology, user: str, src_label: str, relation: str, dst_label: str) -> tuple[bool, str]:
@@ -567,11 +613,11 @@ def vocabulary(onto: Ontology, include_retired: bool = False) -> pd.DataFrame:
     are proposed in Guided, not listed here (there are 50,000 of them)."""
     rows = [{"node_id": n.id, "label": n.label, "kind": n.kind or "", "node_type": str(n.node_type),
              "provenance": n.provenance, "definition": n.definition or "", "status": n.status,
-             "method": n.method or ("task" if n.id.startswith("task:") else "")}
+             "method": n.method or ("task" if n.id.startswith("task:") else ""), "level": n.level}
             for n in onto.nodes.values()
             if (n.id.startswith("user:") or (n.id.startswith("task:") and n.id.count(":") == 2))
             and (include_retired or n.status == "active")]
-    df = pd.DataFrame(rows, columns=["node_id", "label", "kind", "node_type", "provenance", "definition", "status", "method"])
+    df = pd.DataFrame(rows, columns=["node_id", "label", "kind", "node_type", "provenance", "definition", "status", "method", "level"])
     return df.sort_values(["kind", "label"], key=lambda c: c.str.lower()).reset_index(drop=True)
 
 
